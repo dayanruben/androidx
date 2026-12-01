@@ -89,19 +89,30 @@ public interface BackupRestoreController : AutoCloseable {
      * Runs a full backup and restore flow for a single storage domain.
      *
      * Seeds [storage] on this device, runs a backup to [outputDir] using [mode], then, on
-     * [restoreOn], clears app data, restores the backup archive, and verifies [storage].
+     * [restoreOn], resets the app using [resetMode], restores the backup archive, and verifies
+     * [storage].
+     *
+     * Unless [storage] is a [StorageDomain.CustomData], the backup and the restore must carry app
+     * data: the flow fails if they have only authentication data, such as a restore credential, as
+     * for an app with `android:allowBackup="false"`.
      *
      * @param storage storage domain to seed and verify
      * @param outputDir directory where the generated backup file is saved
      * @param mode transport mode to test
-     * @param restoreOn device controller on which app data is cleared, restored, and verified.
+     * @param restoreOn device controller on which the app is reset, restored, and verified.
      *   Defaults to this controller. Must have the same [applicationId] as this controller, and for
      *   [BackupTransportMode.LOCAL], the same [serialNumber].
+     * @param resetMode how the app is reset on [restoreOn] before restoring. Defaults to
+     *   [AppResetMode.CLEAR_DATA]. [AppResetMode.REINSTALL] calls [reinstallApp] on [restoreOn],
+     *   which installs the APK files of the app with [DEFAULT_INSTALL_OPTIONS].
      * @return this controller instance, even when the restore ran on [restoreOn]
      * @throws IOException if any step fails
      * @throws IllegalArgumentException if [storage] is a [StorageDomain.ExcludedData], or if
      *   [restoreOn] has a different [applicationId], or a different [serialNumber] with
+     *   [BackupTransportMode.LOCAL], or if [resetMode] is [AppResetMode.REINSTALL] with
      *   [BackupTransportMode.LOCAL]
+     * @throws IllegalStateException if [resetMode] is [AppResetMode.REINSTALL] and the test runner
+     *   provided no APK files of the app for [restoreOn]
      */
     @Throws(IOException::class)
     public suspend fun runBackupRestoreFlow(
@@ -109,25 +120,37 @@ public interface BackupRestoreController : AutoCloseable {
         outputDir: Path,
         mode: BackupTransportMode,
         restoreOn: BackupRestoreController = this,
+        resetMode: AppResetMode = AppResetMode.CLEAR_DATA,
     ): BackupRestoreController
 
     /**
      * Runs a full backup and restore flow for multiple storage domains.
      *
      * Seeds each domain in [storages] on this device, runs a backup to [outputDir] using [mode],
-     * then, on [restoreOn], clears app data, restores the backup archive, and verifies each domain.
+     * then, on [restoreOn], resets the app using [resetMode], restores the backup archive, and
+     * verifies each domain.
+     *
+     * Unless every domain is a [StorageDomain.CustomData] or a [StorageDomain.ExcludedData], the
+     * backup and the restore must carry app data: the flow fails if they have only authentication
+     * data, such as a restore credential, as for an app with `android:allowBackup="false"`.
      *
      * @param storages storage domains to seed and verify
      * @param outputDir directory where the generated backup file is saved
      * @param mode transport mode to test
-     * @param restoreOn device controller on which app data is cleared, restored, and verified.
+     * @param restoreOn device controller on which the app is reset, restored, and verified.
      *   Defaults to this controller. Must have the same [applicationId] as this controller, and for
      *   [BackupTransportMode.LOCAL], the same [serialNumber].
+     * @param resetMode how the app is reset on [restoreOn] before restoring. Defaults to
+     *   [AppResetMode.CLEAR_DATA]. [AppResetMode.REINSTALL] calls [reinstallApp] on [restoreOn],
+     *   which installs the APK files of the app with [DEFAULT_INSTALL_OPTIONS].
      * @return this controller instance, even when the restore ran on [restoreOn]
      * @throws IOException if any step fails
      * @throws IllegalArgumentException if [storages] is empty or has only
      *   [StorageDomain.ExcludedData], or if [restoreOn] has a different [applicationId], or a
-     *   different [serialNumber] with [BackupTransportMode.LOCAL]
+     *   different [serialNumber] with [BackupTransportMode.LOCAL], or if [resetMode] is
+     *   [AppResetMode.REINSTALL] with [BackupTransportMode.LOCAL]
+     * @throws IllegalStateException if [resetMode] is [AppResetMode.REINSTALL] and the test runner
+     *   provided no APK files of the app for [restoreOn]
      */
     @Throws(IOException::class)
     public suspend fun runBackupRestoreFlow(
@@ -135,10 +158,16 @@ public interface BackupRestoreController : AutoCloseable {
         outputDir: Path,
         mode: BackupTransportMode,
         restoreOn: BackupRestoreController = this,
+        resetMode: AppResetMode = AppResetMode.CLEAR_DATA,
     ): BackupRestoreController
 
     /**
      * Captures an application backup archive using the specified transport mode.
+     *
+     * When the app sets `android:allowBackup="false"`, only a
+     * [BackupTransportMode.DEVICE_TO_DEVICE] backup succeeds, and only if the archive contains
+     * authentication data, such as a restore credential. In
+     * [BackupTransportMode.CLOUD_UNENCRYPTED], authentication data is excluded from the archive.
      *
      * @param mode transport mode to test
      * @param outputDir directory where the backup archive is saved
@@ -146,7 +175,8 @@ public interface BackupRestoreController : AutoCloseable {
      *   is force-stopped and the backup fails with an [IOException]. Must be positive.
      * @return path to the generated backup archive. A [BackupTransportMode.LOCAL] archive only
      *   marks the backup, whose data stays on the device.
-     * @throws IOException if the backup operation fails, or the app does not allow backups
+     * @throws IOException if the backup operation fails, or the app does not allow backups and has
+     *   no authentication data to back up
      * @throws IllegalArgumentException if [timeout] is not positive
      */
     @Throws(IOException::class)
@@ -159,13 +189,18 @@ public interface BackupRestoreController : AutoCloseable {
     /**
      * Restores application data from a backup archive.
      *
+     * Restores that skip app data because the app's backup is empty or `android:allowBackup` is
+     * `false` still succeed if the archive contains authentication data, such as a restore
+     * credential, and Google Play services restores it to Block Store.
+     *
      * @param backupFile backup archive generated by [performBackup]
      * @param timeout maximum duration to wait for the restore to complete. When it expires, the app
      *   is force-stopped and the restore fails with an [IOException]. Must be positive.
      * @return this controller instance
-     * @throws IOException if the restore operation fails or restores no app data, if Google Play
-     *   services on the device is too old to restore [backupFile], or if [backupFile] is a
-     *   [BackupTransportMode.LOCAL] archive of another app or of another device
+     * @throws IOException if the restore operation fails or restores neither app data nor
+     *   authentication data, if Google Play services on the device is too old to restore
+     *   [backupFile], or if [backupFile] is a [BackupTransportMode.LOCAL] archive of another app or
+     *   of another device
      * @throws IllegalArgumentException if [timeout] is not positive
      */
     @Throws(IOException::class)
@@ -232,13 +267,31 @@ public interface BackupRestoreController : AutoCloseable {
     /**
      * Uninstalls the target application from the device via `pm uninstall`, if it is installed.
      *
-     * The test APK stays installed. Until [installApk] installs the app again, the calls that need
-     * it, such as [runOnDevice], [runBackupRestoreFlow] and [launchApp], fail.
+     * The test APK stays installed. Until [installApk] or [reinstallApp] installs the app again,
+     * the calls that need it, such as [runOnDevice], [runBackupRestoreFlow] and [launchApp], fail.
      *
      * @return this controller instance
      * @throws IOException if uninstalling the application fails
      */
     @Throws(IOException::class) public suspend fun uninstallApp(): BackupRestoreController
+
+    /**
+     * Uninstalls and reinstalls the target application from its APK files.
+     *
+     * The test runner provides the APK files, as an Android Gradle Plugin backup test suite does.
+     * Removes any existing installation of [applicationId] via `pm uninstall` so app data and local
+     * credentials are cleared, then installs the APK files with [DEFAULT_INSTALL_OPTIONS]. The test
+     * APK stays installed. To install other APK files, or with other options, call [uninstallApp]
+     * and [installApk].
+     *
+     * On a device whose backup transport is the local transport, Android restores a
+     * [BackupTransportMode.LOCAL] backup of the app as soon as the app is installed again.
+     *
+     * @return this controller instance
+     * @throws IllegalStateException if the test runner provided no APK files for [applicationId]
+     * @throws IOException if uninstalling or installing the application fails
+     */
+    @Throws(IOException::class) public suspend fun reinstallApp(): BackupRestoreController
 
     /**
      * Starts the target application on the device via `am start`.
@@ -331,6 +384,8 @@ public interface BackupRestoreController : AutoCloseable {
     /**
      * Runs a full backup and restore flow asynchronously for a single storage domain.
      *
+     * Resets the app with [AppResetMode.CLEAR_DATA] before restoring on this device.
+     *
      * @param storage storage domain to seed and verify. Must not be a [StorageDomain.ExcludedData],
      *   or the returned future fails with an [IllegalArgumentException].
      * @param outputDir directory where the generated backup file is saved
@@ -347,6 +402,8 @@ public interface BackupRestoreController : AutoCloseable {
     /**
      * Runs a full backup and restore flow asynchronously for a single storage domain, restoring and
      * verifying on [restoreOn].
+     *
+     * Resets the app on [restoreOn] with [AppResetMode.CLEAR_DATA] before restoring.
      *
      * @param storage storage domain to seed and verify. Must not be a [StorageDomain.ExcludedData],
      *   or the returned future fails with an [IllegalArgumentException].
@@ -367,7 +424,39 @@ public interface BackupRestoreController : AutoCloseable {
     ): ListenableFuture<BackupRestoreController>
 
     /**
+     * Runs a full backup and restore flow asynchronously for a single storage domain.
+     *
+     * Resets the app on [restoreOn] with [resetMode] before restoring.
+     *
+     * @param storage storage domain to seed and verify. Must not be a [StorageDomain.ExcludedData],
+     *   or the returned future fails with an [IllegalArgumentException].
+     * @param outputDir directory where the generated backup file is saved
+     * @param mode transport mode to test
+     * @param restoreOn device controller on which the app is reset, restored, and verified. Must
+     *   have the same [applicationId] as this controller, and for [BackupTransportMode.LOCAL], the
+     *   same [serialNumber], or the returned future fails with an [IllegalArgumentException].
+     * @param resetMode how the app is reset on [restoreOn] before restoring.
+     *   [AppResetMode.REINSTALL] calls [reinstallApp] on [restoreOn], which installs the APK files
+     *   of the app with [DEFAULT_INSTALL_OPTIONS]. With it, the returned future fails with an
+     *   [IllegalStateException] if the test runner provided no APK files of the app for
+     *   [restoreOn], and with an [IllegalArgumentException] if [mode] is
+     *   [BackupTransportMode.LOCAL].
+     * @return a [ListenableFuture] with this controller instance, even when the restore ran on
+     *   [restoreOn]
+     */
+    @CheckResult
+    public fun runBackupRestoreFlowAsync(
+        storage: StorageDomain,
+        outputDir: Path,
+        mode: BackupTransportMode,
+        restoreOn: BackupRestoreController,
+        resetMode: AppResetMode,
+    ): ListenableFuture<BackupRestoreController>
+
+    /**
      * Runs a full backup and restore flow asynchronously for multiple storage domains.
+     *
+     * Resets the app with [AppResetMode.CLEAR_DATA] before restoring on this device.
      *
      * @param storages storage domains to seed and verify. Must not be empty or hold only
      *   [StorageDomain.ExcludedData], or the returned future fails with an
@@ -387,6 +476,8 @@ public interface BackupRestoreController : AutoCloseable {
      * Runs a full backup and restore flow asynchronously for multiple storage domains, restoring
      * and verifying on [restoreOn].
      *
+     * Resets the app on [restoreOn] with [AppResetMode.CLEAR_DATA] before restoring.
+     *
      * @param storages storage domains to seed and verify. Must not be empty or hold only
      *   [StorageDomain.ExcludedData], or the returned future fails with an
      *   [IllegalArgumentException].
@@ -404,6 +495,37 @@ public interface BackupRestoreController : AutoCloseable {
         outputDir: Path,
         mode: BackupTransportMode,
         restoreOn: BackupRestoreController,
+    ): ListenableFuture<BackupRestoreController>
+
+    /**
+     * Runs a full backup and restore flow asynchronously for multiple storage domains.
+     *
+     * Resets the app on [restoreOn] with [resetMode] before restoring.
+     *
+     * @param storages storage domains to seed and verify. Must not be empty or hold only
+     *   [StorageDomain.ExcludedData], or the returned future fails with an
+     *   [IllegalArgumentException].
+     * @param outputDir directory where the generated backup file is saved
+     * @param mode transport mode to test
+     * @param restoreOn device controller on which the app is reset, restored, and verified. Must
+     *   have the same [applicationId] as this controller, and for [BackupTransportMode.LOCAL], the
+     *   same [serialNumber], or the returned future fails with an [IllegalArgumentException].
+     * @param resetMode how the app is reset on [restoreOn] before restoring.
+     *   [AppResetMode.REINSTALL] calls [reinstallApp] on [restoreOn], which installs the APK files
+     *   of the app with [DEFAULT_INSTALL_OPTIONS]. With it, the returned future fails with an
+     *   [IllegalStateException] if the test runner provided no APK files of the app for
+     *   [restoreOn], and with an [IllegalArgumentException] if [mode] is
+     *   [BackupTransportMode.LOCAL].
+     * @return a [ListenableFuture] with this controller instance, even when the restore ran on
+     *   [restoreOn]
+     */
+    @CheckResult
+    public fun runBackupRestoreFlowAsync(
+        storages: List<StorageDomain>,
+        outputDir: Path,
+        mode: BackupTransportMode,
+        restoreOn: BackupRestoreController,
+        resetMode: AppResetMode,
     ): ListenableFuture<BackupRestoreController>
 
     /**
@@ -536,12 +658,25 @@ public interface BackupRestoreController : AutoCloseable {
     /**
      * Uninstalls the target application asynchronously from the device, if it is installed.
      *
-     * The test APK stays installed. Until [installApkAsync] installs the app again, the calls that
-     * need it, such as [runOnDeviceAsync], [runBackupRestoreFlowAsync] and [launchAppAsync], fail.
+     * The test APK stays installed. Until [installApkAsync] or [reinstallAppAsync] installs the app
+     * again, the calls that need it, such as [runOnDeviceAsync], [runBackupRestoreFlowAsync] and
+     * [launchAppAsync], fail.
      *
      * @return a [ListenableFuture] with this controller instance
      */
     @CheckResult public fun uninstallAppAsync(): ListenableFuture<BackupRestoreController>
+
+    /**
+     * Uninstalls and reinstalls the target application asynchronously from its APK files.
+     *
+     * Installs the APK files that the test runner provides, with [DEFAULT_INSTALL_OPTIONS]. The
+     * returned future fails with an [IllegalStateException] if the test runner provided no APK
+     * files for [applicationId], and with an [IOException] if uninstalling or installing the
+     * application fails.
+     *
+     * @return a [ListenableFuture] with this controller instance
+     */
+    @CheckResult public fun reinstallAppAsync(): ListenableFuture<BackupRestoreController>
 
     /**
      * Starts the target application asynchronously on the device.

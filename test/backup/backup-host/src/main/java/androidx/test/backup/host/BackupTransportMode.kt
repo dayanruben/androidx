@@ -47,7 +47,11 @@ public class BackupTransportMode private constructor(private val name: String) {
         @JvmField
         public val CLOUD_ENCRYPTED: BackupTransportMode = BackupTransportMode("CLOUD_ENCRYPTED")
 
-        /** Simulates standard cloud-based backup without client-side encryption bounds. */
+        /**
+         * Simulates standard cloud-based backup without client-side encryption bounds.
+         *
+         * Backups in this mode don't include authentication data, such as restore credentials.
+         */
         @JvmField
         public val CLOUD_UNENCRYPTED: BackupTransportMode = BackupTransportMode("CLOUD_UNENCRYPTED")
 
@@ -58,6 +62,10 @@ public class BackupTransportMode private constructor(private val name: String) {
          * [BackupRestoreController.performBackup] returns only marks the backup, so only the same
          * device can restore it. The archive names the device by its ADB serial number, which can
          * change between runs, for example when an emulator starts on another port.
+         *
+         * This mode uses the platform local transport and does not back up or restore Google Play
+         * services Block Store data or restore credentials. Use [DEVICE_TO_DEVICE] or
+         * [CLOUD_ENCRYPTED] to test restore credentials.
          */
         @JvmField public val LOCAL: BackupTransportMode = BackupTransportMode("LOCAL")
     }

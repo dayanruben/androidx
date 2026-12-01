@@ -30,6 +30,7 @@ import androidx.annotation.GuardedBy
 import androidx.camera.camera2.pipe.AeMode
 import androidx.camera.camera2.pipe.AfMode
 import androidx.camera.camera2.pipe.AwbMode
+import androidx.camera.camera2.pipe.CameraGraph
 import androidx.camera.camera2.pipe.CameraGraph.Constants3A.DEFAULT_FRAME_LIMIT
 import androidx.camera.camera2.pipe.CameraGraph.Constants3A.DEFAULT_TIME_LIMIT_NS
 import androidx.camera.camera2.pipe.CameraMetadata
@@ -60,6 +61,7 @@ constructor(
     private val metadata: CameraMetadata,
     private val graphState3A: GraphState3A,
     private val graphListener3A: Listener3A,
+    private val graphFlags: CameraGraph.Flags = CameraGraph.Flags(),
 ) {
     companion object {
         private val aeConvergedStateList =
@@ -319,6 +321,8 @@ constructor(
         aeRegions: List<MeteringRectangle>? = null,
         afRegions: List<MeteringRectangle>? = null,
         awbRegions: List<MeteringRectangle>? = null,
+        frameLimit: Int = DEFAULT_FRAME_LIMIT,
+        timeLimitNs: Long = DEFAULT_TIME_LIMIT_NS,
     ): Deferred<Result3A> {
         if (!areModesSupported(aeMode = aeMode, afMode = afMode, awbMode = awbMode)) {
             return deferredResult3ASubmitFailed
@@ -335,7 +339,13 @@ constructor(
         // Add the listener to a global pool of 3A listeners to monitor the state change to the
         // desired one.
         val listener =
-            createListenerFor3AParams(aeMode = aeMode, afMode = afMode, awbMode = awbMode)
+            createListenerFor3AParams(
+                aeMode = aeMode,
+                afMode = afMode,
+                awbMode = awbMode,
+                frameLimit = frameLimit,
+                timeLimitNs = timeLimitNs,
+            )
         graphListener3A.addListener(listener)
 
         val extra3AParams = mutableMapOf<CaptureRequest.Key<*>, Any?>()
@@ -569,7 +579,12 @@ constructor(
                     (if (waitForAwbToConverge) " awb" else "") +
                     " to converge before locking them. Custom converge condition isSet=${convergedCondition != null}."
             }
-            val result = listener.result.await()
+            val result =
+                try {
+                    listener.result.await()
+                } finally {
+                    graphListener3A.removeListener(listener)
+                }
             debug {
                 "lock3A - converged at frame number=${result.frameMetadata?.frameNumber?.value}, " +
                     "status=${result.status}"
@@ -845,6 +860,9 @@ constructor(
         frameLimit: Int?,
         timeLimitNs: Long?,
     ): Deferred<Result3A> {
+        if (graphProcessor.repeatingRequest == null) {
+            return deferredResult3ASubmitFailed
+        }
         val finalAeLockValue = if (aeLockBehavior == null) null else true
         val finalAwbLockValue = if (awbLockBehavior == null) null else true
         val locked3AExitConditions =
@@ -1021,8 +1039,8 @@ constructor(
         awbMode: AwbMode? = null,
         controlMode: ControlMode? = null,
         flashMode: FlashMode? = null,
-        frameLimit: Int? = null,
-        timeLimitNs: Long? = null,
+        frameLimit: Int = DEFAULT_FRAME_LIMIT,
+        timeLimitNs: Long = DEFAULT_TIME_LIMIT_NS,
     ): Result3AStateListenerImpl {
         val resultModesMap = mutableMapOf<CaptureResult.Key<*>, List<Any>>()
         aeMode?.let { resultModesMap.put(CaptureResult.CONTROL_AE_MODE, listOf(it.value)) }
@@ -1107,7 +1125,11 @@ constructor(
             warn { "Unsupported awbMode: $awbMode on ${metadata.camera}" }
             result = false
         }
-        if (flashMode != null && !metadata.isSupported(flashMode)) {
+        if (
+            flashMode != null &&
+                !metadata.isSupported(flashMode) &&
+                flashMode !in graphFlags.additionalSupportedFlashModes
+        ) {
             warn { "Unsupported flashMode: $flashMode on ${metadata.camera}" }
             result = false
         }

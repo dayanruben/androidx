@@ -28,10 +28,15 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.Locale
 import java.util.logging.Logger
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration as KotlinDuration
 import kotlin.time.toKotlinDuration
@@ -41,6 +46,14 @@ import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+private object RequiresAppDataKey : CoroutineContext.Key<RequiresAppData>
+
+/**
+ * Marks the coroutine of a flow whose storage domains are app data, so that its backup and restore
+ * fail when they have only authentication data.
+ */
+private object RequiresAppData : AbstractCoroutineContextElement(RequiresAppDataKey)
 
 /**
  * The [BackupRestoreController] of [applicationId] on the device [serialNumber].
@@ -54,6 +67,7 @@ internal class BackupRestoreControllerImpl(
     override val apiLevel: Int,
     override val applicationId: String,
     private val testApplicationId: String? = null,
+    private val testedApks: List<Path> = emptyList(),
     private val telemetryPublisher: ((key: String, value: String) -> Unit)? = null,
     private val cleanupTimeout: KotlinDuration = DEFAULT_CLEANUP_TIMEOUT,
     backupServiceProvider: () -> Service = { createBackupService(adbSession) },
@@ -89,18 +103,26 @@ internal class BackupRestoreControllerImpl(
         outputDir: Path,
         mode: BackupTransportMode,
         restoreOn: BackupRestoreController,
-    ): BackupRestoreController = runBackupRestoreFlow(listOf(storage), outputDir, mode, restoreOn)
+        resetMode: AppResetMode,
+    ): BackupRestoreController =
+        runBackupRestoreFlow(listOf(storage), outputDir, mode, restoreOn, resetMode)
 
     override suspend fun runBackupRestoreFlow(
         storages: List<StorageDomain>,
         outputDir: Path,
         mode: BackupTransportMode,
         restoreOn: BackupRestoreController,
+        resetMode: AppResetMode,
     ): BackupRestoreController {
         val tracker = BackupExecutionTracker(mode, storages.size)
         val capture = ActiveCaptureContext.current()
         capture?.captureFirstCallSiteIfNeeded()
-        val flowContext = capture?.coroutineContext() ?: EmptyCoroutineContext
+        val requiresAppData = storages.any {
+            it !is StorageDomain.CustomData && it !is StorageDomain.ExcludedData
+        }
+        val flowContext =
+            (capture?.coroutineContext() ?: EmptyCoroutineContext) +
+                if (requiresAppData) RequiresAppData else EmptyCoroutineContext
         return withContext(flowContext) {
             try {
                 require(storages.isNotEmpty()) { "At least one StorageDomain must be provided." }
@@ -119,6 +141,14 @@ internal class BackupRestoreControllerImpl(
                         "${restoreOn.serialNumber} can't restore it. To restore on another device, use " +
                         "a cloud or device-to-device mode."
                 }
+                if (resetMode == AppResetMode.REINSTALL) {
+                    require(mode != BackupTransportMode.LOCAL) {
+                        "AppResetMode.REINSTALL can't be used with a LOCAL backup, because " +
+                            "Android can restore a local backup as soon as the app is installed " +
+                            "again. Use AppResetMode.CLEAR_DATA."
+                    }
+                    (restoreOn as? BackupRestoreControllerImpl)?.checkHasTestedApks()
+                }
 
                 if (capture != null) {
                     capture.recordStorages(storages)
@@ -128,6 +158,8 @@ internal class BackupRestoreControllerImpl(
                     }
                 }
 
+                val clearCallLabel =
+                    if (resetMode == AppResetMode.REINSTALL) "reinstallApp()" else "clearAppData()"
                 val stageSpecs =
                     listOf(
                         FlowStageSpec(
@@ -146,7 +178,7 @@ internal class BackupRestoreControllerImpl(
                             TestExecutionCapture.StepKind.CLEAR_DATA,
                             "Clear",
                             restoreOn,
-                            "clearAppData()",
+                            clearCallLabel,
                         ),
                         FlowStageSpec(
                             TestExecutionCapture.StepKind.RESTORE,
@@ -218,8 +250,13 @@ internal class BackupRestoreControllerImpl(
                     }
                 recordBackupArchive(capture, mode, backupFile)
                 runStage(2) {
-                    logger.info("Clearing app sandbox via clearAppData...")
-                    restoreOn.clearAppData()
+                    if (resetMode == AppResetMode.REINSTALL) {
+                        logger.info("Reinstalling app via reinstallApp...")
+                        restoreOn.reinstallApp()
+                    } else {
+                        logger.info("Clearing app sandbox via clearAppData...")
+                        restoreOn.clearAppData()
+                    }
                 }
                 runStage(3) {
                     capture?.markRestoreStarted(restoreOn.serialNumber, mode)
@@ -547,15 +584,35 @@ internal class BackupRestoreControllerImpl(
             )
         when (result) {
             is BackupResult.Success -> {
+                if (
+                    mode == BackupTransportMode.CLOUD_UNENCRYPTED && clearAuthBackupData(backupFile)
+                ) {
+                    logger.info(
+                        "Removed authentication data from ${backupFile.name}, which $mode " +
+                            "backups don't include."
+                    )
+                }
                 logger.info(
                     "BackupService successfully created production backup archive: " +
                         backupFile.absolutePath
                 )
                 return backupFile.toPath()
             }
-            // The archive holds only data that is kept even for apps that opt out of backups,
-            // such as Block Store data, so restoring it cannot restore the app's own data.
+            // The app sets android:allowBackup="false". Android then backs it up only device to
+            // device, and the archive has at most authentication data, which is not the app data
+            // that the storage domains of a flow may need.
             is BackupResult.WithoutAppData -> {
+                if (
+                    mode == BackupTransportMode.DEVICE_TO_DEVICE &&
+                        currentCoroutineContext()[RequiresAppDataKey] == null &&
+                        hasAuthBackupData(backupFile)
+                ) {
+                    logger.info(
+                        "Backup ($mode) of $applicationId has only authentication data, because " +
+                            "the app does not allow backups (android:allowBackup=\"false\")."
+                    )
+                    return backupFile.toPath()
+                }
                 backupFile.delete()
                 throw IOException(
                     "Backup ($mode) of $applicationId contains no app data, because the app " +
@@ -647,6 +704,7 @@ internal class BackupRestoreControllerImpl(
                 activeCapture?.markRestoreCompleted()
                 logger.info("BackupService successfully executed production restore.")
             }
+            // Only a backup has this result.
             is BackupResult.WithoutAppData ->
                 throw IOException(
                     "Restore of $applicationId from ${backupFile.fileName} restored no app data"
@@ -706,7 +764,23 @@ internal class BackupRestoreControllerImpl(
                 logger.warning("Failed to read logcat to check the restore: ${e.message}")
                 return
             }
+        val authRestored =
+            restoredAuthData(logcat, applicationId) && hasAuthBackupData(backupFile.toFile())
+        if (authRestored) {
+            logger.info(
+                "Google Play services restored authentication data (${Service.AUTH_DATA_FILE}) " +
+                    "for $applicationId."
+            )
+        }
         val reason = restoreSkipReason(logcat, applicationId) ?: return
+        val tolerated =
+            authRestored &&
+                currentCoroutineContext()[RequiresAppDataKey] == null &&
+                restoreSkipReason(logcat, applicationId, authDataRestored = true) == null
+        if (tolerated) {
+            logger.info("$reason. Only its authentication data was restored.")
+            return
+        }
         throw IOException(
             "Restore of $applicationId from ${backupFile.fileName} restored no app data: $reason"
         )
@@ -796,6 +870,31 @@ internal class BackupRestoreControllerImpl(
         ) {
             shell.uninstallPackage(applicationId)
             this
+        }
+
+    override suspend fun reinstallApp(): BackupRestoreController =
+        recordControllerCall(
+            kindProvider = {
+                if (it.hasSeenBackup && !it.hasSeenRestore) TestExecutionCapture.StepKind.CLEAR_DATA
+                else TestExecutionCapture.StepKind.OTHER
+            },
+            stepNameProvider = { it.deriveStepPhase(isClearLike = true) },
+            callLabel = "reinstallApp()",
+        ) {
+            checkHasTestedApks()
+            shell.uninstallPackage(applicationId)
+            for (apk in testedApks) {
+                shell.installPackage(apk, BackupRestoreController.DEFAULT_INSTALL_OPTIONS)
+            }
+            this
+        }
+
+    /** Throws if the test runner provided no APK files to install the app again with. */
+    private fun checkHasTestedApks() =
+        check(testedApks.isNotEmpty()) {
+            "No APK files are available to reinstall $applicationId. Run inside an Android " +
+                "Gradle Plugin backup test suite targeting $applicationId, or call " +
+                "uninstallApp() and installApk() instead."
         }
 
     /**
@@ -958,6 +1057,16 @@ internal class BackupRestoreControllerImpl(
     }
 
     override fun runBackupRestoreFlowAsync(
+        storage: StorageDomain,
+        outputDir: Path,
+        mode: BackupTransportMode,
+        restoreOn: BackupRestoreController,
+        resetMode: AppResetMode,
+    ): ListenableFuture<BackupRestoreController> = asFuture {
+        runBackupRestoreFlow(storage, outputDir, mode, restoreOn, resetMode)
+    }
+
+    override fun runBackupRestoreFlowAsync(
         storages: List<StorageDomain>,
         outputDir: Path,
         mode: BackupTransportMode,
@@ -972,6 +1081,16 @@ internal class BackupRestoreControllerImpl(
         restoreOn: BackupRestoreController,
     ): ListenableFuture<BackupRestoreController> = asFuture {
         runBackupRestoreFlow(storages, outputDir, mode, restoreOn)
+    }
+
+    override fun runBackupRestoreFlowAsync(
+        storages: List<StorageDomain>,
+        outputDir: Path,
+        mode: BackupTransportMode,
+        restoreOn: BackupRestoreController,
+        resetMode: AppResetMode,
+    ): ListenableFuture<BackupRestoreController> = asFuture {
+        runBackupRestoreFlow(storages, outputDir, mode, restoreOn, resetMode)
     }
 
     override fun performBackupAsync(
@@ -1033,6 +1152,10 @@ internal class BackupRestoreControllerImpl(
 
     override fun uninstallAppAsync(): ListenableFuture<BackupRestoreController> = asFuture {
         uninstallApp()
+    }
+
+    override fun reinstallAppAsync(): ListenableFuture<BackupRestoreController> = asFuture {
+        reinstallApp()
     }
 
     override fun launchAppAsync(): ListenableFuture<BackupRestoreController> = asFuture {
@@ -1188,6 +1311,61 @@ internal class BackupRestoreControllerImpl(
                 }
             } catch (_: Exception) {
                 mapOf(backupFile.name to formatByteSize(backupFile.length()))
+            }
+        }
+
+        /**
+         * Returns the size of the authentication data in the archive [backupFile], or 0 if it has
+         * none.
+         *
+         * @throws IOException if the archive can't be read
+         */
+        internal fun authBackupByteSize(backupFile: File): Long =
+            ZipFile(backupFile).use { it.getEntry(Service.AUTH_DATA_FILE)?.size ?: 0L }
+
+        /**
+         * Returns whether the archive [backupFile] has authentication data. An archive that can't
+         * be read has none.
+         */
+        private fun hasAuthBackupData(backupFile: File): Boolean =
+            try {
+                authBackupByteSize(backupFile) > 0L
+            } catch (_: IOException) {
+                false
+            }
+
+        /**
+         * Empties the authentication data of the archive [backupFile], and returns whether it had
+         * any. The entry stays in the archive, so that restoring it also empties the authentication
+         * data on the device. Deletes the archive if the data can't be removed.
+         *
+         * @throws IOException if the archive can't be read or rewritten
+         */
+        internal fun clearAuthBackupData(backupFile: File): Boolean {
+            val archive = backupFile.toPath().toAbsolutePath()
+            try {
+                if (authBackupByteSize(backupFile) == 0L) return false
+                val rewritten = Files.createTempFile(archive.parent, backupFile.name, ".tmp")
+                try {
+                    ZipFile(backupFile).use { zip ->
+                        ZipOutputStream(Files.newOutputStream(rewritten)).use { out ->
+                            for (entry in zip.entries()) {
+                                out.putNextEntry(ZipEntry(entry.name))
+                                if (entry.name != Service.AUTH_DATA_FILE) {
+                                    zip.getInputStream(entry).use { it.copyTo(out) }
+                                }
+                                out.closeEntry()
+                            }
+                        }
+                    }
+                    Files.move(rewritten, archive, StandardCopyOption.REPLACE_EXISTING)
+                } finally {
+                    Files.deleteIfExists(rewritten)
+                }
+                return true
+            } catch (e: Exception) {
+                Files.deleteIfExists(archive)
+                throw IOException("Failed to remove authentication data from ${backupFile.name}", e)
             }
         }
 

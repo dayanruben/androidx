@@ -209,12 +209,11 @@ internal constructor(
             )
             .session
 
+    // JUnit never passes a null context, but its parameters have no nullness annotations.
     override fun supportsParameter(
-        parameterContext: ParameterContext?,
-        extensionContext: ExtensionContext?,
-    ): Boolean {
-        return parameterContext?.parameter?.let { isController(it) } ?: false
-    }
+        @Suppress("InvalidNullabilityOverride") parameterContext: ParameterContext,
+        @Suppress("InvalidNullabilityOverride") extensionContext: ExtensionContext,
+    ): Boolean = isController(parameterContext.parameter)
 
     /**
      * Returns the position of the parameter of [parameterContext] among the
@@ -253,15 +252,14 @@ internal constructor(
             }
             .mapNotNull { it.getAnnotation(annotationClass) }
 
+    // JUnit never passes a null context, but its parameters have no nullness annotations.
     override fun resolveParameter(
-        parameterContext: ParameterContext?,
-        extensionContext: ExtensionContext?,
+        @Suppress("InvalidNullabilityOverride") parameterContext: ParameterContext,
+        @Suppress("InvalidNullabilityOverride") extensionContext: ExtensionContext,
     ): Any {
-        val requiredClass =
-            extensionContext?.requiredTestClass
-                ?: throw IllegalStateException("Required test class is missing")
-        val deviceIndex = parameterContext?.let { deviceIndexOf(it) } ?: 0
-        val isConstructorParam = parameterContext?.parameter?.declaringExecutable is Constructor<*>
+        val requiredClass = extensionContext.requiredTestClass
+        val deviceIndex = deviceIndexOf(parameterContext)
+        val isConstructorParam = parameterContext.parameter.declaringExecutable is Constructor<*>
         val isPerMethodClassConstructor =
             isConstructorParam &&
                 isClassLevelContext(extensionContext) &&
@@ -285,12 +283,9 @@ internal constructor(
             val applicationId = applicationIdFor(requiredClass, suiteProperties)
             val testApplicationId = testApplicationIdFor(requiredClass)
             val adbSession = sessionFor(extensionContext)
-            val requests =
-                parameterContext?.let { deviceRequestsOf(it.parameter.declaringExecutable) }
-                    ?: listOf(DeviceRequest(requestedSerial(null, 0), requestedApi(null, 0)))
+            val requests = deviceRequestsOf(parameterContext.parameter.declaringExecutable)
             val request = requests[deviceIndex]
-            val role =
-                parameterContext?.parameter?.getAnnotation(Device::class.java)?.role.orEmpty()
+            val role = parameterContext.parameter.getAnnotation(Device::class.java)?.role.orEmpty()
 
             val devices = runBlocking {
                 val connected =
@@ -365,6 +360,7 @@ internal constructor(
                     apiLevel = api,
                     applicationId = applicationId,
                     testApplicationId = testApplicationId,
+                    testedApks = testedApksFor(applicationId, suiteProperties),
                     telemetryPublisher = { key, value ->
                         extensionContext.publishReportEntry(key, value)
                     },
@@ -996,7 +992,7 @@ internal constructor(
                 }
                 DeviceRequest(
                     requestedSerial(device, index),
-                    property?.second ?: api,
+                    requestedApi(device, index),
                     minApi,
                     maxApi,
                 )
@@ -1228,6 +1224,17 @@ internal constructor(
     internal fun suiteApks(suiteProperties: Properties): List<File> =
         apkFilesIn(BackupReportKeys.readProperty(suiteProperties, PROP_TESTED_APKS)) +
             apkFilesIn(BackupReportKeys.readProperty(suiteProperties, PROP_TEST_APKS))
+
+    /**
+     * Returns the APK files of [applicationId] from [suiteProperties], or an empty list unless the
+     * suite names [applicationId] as the application that it tests.
+     */
+    internal fun testedApksFor(applicationId: String, suiteProperties: Properties): List<Path> {
+        val testedAppId = BackupReportKeys.readProperty(suiteProperties, PROP_TESTED_APPLICATION_ID)
+        if (testedAppId != applicationId) return emptyList()
+        return apkFilesIn(BackupReportKeys.readProperty(suiteProperties, PROP_TESTED_APKS))
+            .map(File::toPath)
+    }
 
     /**
      * Publishes the report entries describing a precondition failure, so that failures detected

@@ -29,11 +29,13 @@ import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import java.util.Collections
+import java.util.concurrent.ExecutionException
 import java.util.logging.Handler
 import java.util.logging.Level
 import java.util.logging.LogRecord
 import java.util.logging.Logger
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -79,6 +81,9 @@ class BackupRestoreControllerImplTest {
 
     /** What every restore through the fake backup service ends with. */
     private var restoreServiceResult: BackupResult = BackupResult.Success
+
+    /** Runs when a backup through the fake backup service writes its archive; null writes text. */
+    private var onServiceBackup: ((Path) -> Unit)? = null
 
     /** Runs when a restore through the fake backup service starts. */
     private var onServiceRestore: () -> Unit = {}
@@ -729,7 +734,7 @@ class BackupRestoreControllerImplTest {
         assertEquals(listOf("dumpsys package $PACKAGE"), device.commands)
     }
 
-    /** A backup without app data cannot be restored into the data the test expects. */
+    /** A backup with neither app data nor authentication data has nothing to restore. */
     @Test
     fun performBackupThrowsAndDeletesTheArchiveWhenItHoldsNoAppData() {
         backupServiceResult = BackupResult.WithoutAppData
@@ -747,6 +752,101 @@ class BackupRestoreControllerImplTest {
             e.message,
         )
         assertFalse(outputDir().resolve("backup_cloud_encrypted_device.zip").toFile().exists())
+    }
+
+    @Test
+    fun performBackupAllowsWithoutAppDataWhenArchiveContainsAuthBackup() = runBlocking {
+        backupServiceResult = BackupResult.WithoutAppData
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3)) }
+
+        val archive = controller.performBackup(BackupTransportMode.DEVICE_TO_DEVICE, outputDir())
+
+        assertTrue(archive.toFile().isFile)
+        assertEquals(3L, BackupRestoreControllerImpl.authBackupByteSize(archive.toFile()))
+    }
+
+    @Test
+    fun performBackupRejectsWithoutAppDataWhenTheAuthBackupIsEmpty() {
+        backupServiceResult = BackupResult.WithoutAppData
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = ByteArray(0)) }
+
+        assertFailsWith<IOException> {
+            runBlocking {
+                controller.performBackup(BackupTransportMode.DEVICE_TO_DEVICE, outputDir())
+            }
+        }
+
+        assertFalse(outputDir().resolve("backup_device_to_device_device.zip").toFile().exists())
+    }
+
+    @Test
+    fun performBackupRejectsWithoutAppDataInTheCloudModesEvenWithAuthBackup() {
+        backupServiceResult = BackupResult.WithoutAppData
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3)) }
+
+        for (mode in listOf(CLOUD, BackupTransportMode.CLOUD_UNENCRYPTED)) {
+            val e =
+                assertFailsWith<IOException> {
+                    runBlocking { controller.performBackup(mode, outputDir()) }
+                }
+
+            assertEquals(
+                "Backup ($mode) of $PACKAGE contains no app data, because the app does not " +
+                    "allow backups (android:allowBackup=\"false\")",
+                e.message,
+            )
+            assertTrue(outputDir().toFile().list().isNullOrEmpty())
+        }
+    }
+
+    @Test
+    fun performBackupClearsAuthBackupInCloudUnencryptedArchive() = runBlocking {
+        onServiceBackup = { path ->
+            writeServiceArchive(
+                path,
+                appBackup = "app-bytes".toByteArray(),
+                authBackup = "secret-key".toByteArray(),
+            )
+        }
+
+        val archive = controller.performBackup(BackupTransportMode.CLOUD_UNENCRYPTED, outputDir())
+
+        assertEquals(listOf(archive.fileName.toString()), outputDir().toFile().list()?.toList())
+        assertEquals(0L, BackupRestoreControllerImpl.authBackupByteSize(archive.toFile()))
+        ZipFile(archive.toFile()).use { zip ->
+            assertNotNull(zip.getEntry(BackupService.AUTH_DATA_FILE))
+            assertEquals(
+                "app-bytes",
+                zip.getInputStream(zip.getEntry(BackupService.APP_DATA_FILE))
+                    .readBytes()
+                    .decodeToString(),
+            )
+            assertEquals(
+                "metadata",
+                zip.getInputStream(zip.getEntry(BackupService.METADATA_FILE))
+                    .readBytes()
+                    .decodeToString(),
+            )
+        }
+    }
+
+    /** An archive that may still have authentication data must not stay behind as a backup. */
+    @Test
+    fun performBackupDeletesACloudUnencryptedArchiveThatItCannotRead() {
+        onServiceBackup = { path -> path.toFile().writeText("not a zip file") }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    controller.performBackup(BackupTransportMode.CLOUD_UNENCRYPTED, outputDir())
+                }
+            }
+
+        assertEquals(
+            "Failed to remove authentication data from backup_cloud_unencrypted_device.zip",
+            e.message,
+        )
+        assertFalse(outputDir().resolve("backup_cloud_unencrypted_device.zip").toFile().exists())
     }
 
     @Test
@@ -852,6 +952,81 @@ class BackupRestoreControllerImplTest {
 
         assertSame(controller, controller.performRestore(archive))
         assertEquals("logcat -d -t 1700000000.000", device.commands.last())
+    }
+
+    @Test
+    fun performRestoreSucceedsWhenAppBackupIsEmptyOrDisallowedButAuthDataWasRestored() =
+        runBlocking {
+            val archive = outputDir().resolve("backup_device_to_device_device.zip")
+            writeServiceArchive(archive, authBackup = byteArrayOf(1, 2, 3, 4))
+            for (skipLine in
+                listOf(
+                    "[CacheRestoreHelper] Skipping restore of package: $PACKAGE, as the " +
+                        "corresponding backup file is empty.",
+                    "[CacheRestoreHelper] Skipping restore of package: $PACKAGE as allow_backup " +
+                        "is set to false.",
+                )) {
+                device.onShell { command ->
+                    when {
+                        command == "date +%s" -> shellOutput("1700000000\n")
+                        command.startsWith("logcat") ->
+                            shellOutput(
+                                RESTORED_KEY_LOG +
+                                    "10-14 07:21:50.800 18335 18694 I Backup  : $skipLine\n"
+                            )
+                        else -> null
+                    }
+                }
+
+                assertSame(controller, controller.performRestore(archive))
+            }
+        }
+
+    @Test
+    fun performRestoreThrowsWhenEmptyBackupHasAuthEntryButBlockstoreWriteIsMissing() {
+        val archive = outputDir().resolve("backup_device_to_device_device.zip")
+        writeServiceArchive(archive, authBackup = byteArrayOf(1, 2, 3, 4))
+        device.onShell { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666 18335 18694 I Backup  : [TestingFlowsUtils] " +
+                            "Restore Credential Key present for package: $PACKAGE\n" +
+                            "10-14 07:21:50.800 18335 18694 I Backup  : [CacheRestoreHelper] " +
+                            "Skipping restore of package: $PACKAGE, as the corresponding backup " +
+                            "file is empty.\n"
+                    )
+                else -> null
+            }
+        }
+
+        val e = assertFailsWith<IOException> { runBlocking { controller.performRestore(archive) } }
+
+        assertTrue(e.message.orEmpty().contains("because its backup is empty"), e.message)
+    }
+
+    @Test
+    fun performRestoreThrowsWhenAppIsIneligibleEvenIfAuthDataWasRestored() {
+        val archive = outputDir().resolve("backup_device_to_device_device.zip")
+        writeServiceArchive(archive, authBackup = byteArrayOf(1, 2, 3, 4))
+        device.onShell { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        RESTORED_KEY_LOG +
+                            "10-14 07:21:50.800 18335 18694 I Backup  : [CacheRestoreHelper] " +
+                            "Package $PACKAGE is not eligible for D2D restore: " +
+                            "INELIGIBLE_FIRST_PARTY\n"
+                    )
+                else -> null
+            }
+        }
+
+        val e = assertFailsWith<IOException> { runBlocking { controller.performRestore(archive) } }
+
+        assertTrue(e.message.orEmpty().contains("INELIGIBLE_FIRST_PARTY"), e.message)
     }
 
     /** The log only explains a skip, so a log that cannot be read leaves the restore successful. */
@@ -1318,23 +1493,306 @@ class BackupRestoreControllerImplTest {
         )
     }
 
+    /** One app data domain is enough for the flow to need more than authentication data. */
     @Test
     fun flowClassifiesABackupWithoutAppDataAsABackupFailure() {
         onHealthyDevice()
         backupServiceResult = BackupResult.WithoutAppData
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3)) }
 
         assertFailsWith<IOException> {
             runBlocking {
                 controller.runBackupRestoreFlow(
-                    PREFERENCE,
+                    listOf(CUSTOM_DATA, PREFERENCE),
                     outputDir(),
-                    BackupTransportMode.CLOUD_ENCRYPTED,
+                    BackupTransportMode.DEVICE_TO_DEVICE,
                 )
             }
         }
 
         assertFailure(BackupExecutionStage.BACKUP, BackupErrorCode.BACKUP_FAILED)
         assertTrue(device.commands.none { it.startsWith("pm clear") }, "${device.commands}")
+    }
+
+    @Test
+    fun flowWithoutAppDataDomainsSucceedsWhenBackupHasOnlyAuthData() = runBlocking {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        RESTORED_KEY_LOG +
+                            "10-14 07:21:50.800 18335 18694 I Backup  : [CacheRestoreHelper] " +
+                            "Skipping restore of package: $PACKAGE as allow_backup is set to " +
+                            "false.\n"
+                    )
+                else -> null
+            }
+        }
+        backupServiceResult = BackupResult.WithoutAppData
+        onServiceBackup = { path ->
+            writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3, 4))
+        }
+
+        controller.runBackupRestoreFlow(
+            listOf(CUSTOM_DATA, EXCLUDED_FILE),
+            outputDir(),
+            BackupTransportMode.DEVICE_TO_DEVICE,
+        )
+
+        val summary = assertNotNull(controller.lastExecutionSummary)
+        assertTrue(summary.isSuccess)
+    }
+
+    /** Authentication data doesn't make up for the app data that the storage domains need. */
+    @Test
+    fun flowWithAppDataDomainsFailsAtARestoreThatRestoresOnlyAuthData() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        RESTORED_KEY_LOG +
+                            "10-14 07:21:50.800 18335 18694 I Backup  : [CacheRestoreHelper] " +
+                            "Skipping restore of package: $PACKAGE, as the corresponding backup " +
+                            "file is empty.\n"
+                    )
+                else -> null
+            }
+        }
+        onServiceBackup = { path ->
+            writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3, 4))
+        }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    controller.runBackupRestoreFlow(
+                        PREFERENCE,
+                        outputDir(),
+                        BackupTransportMode.DEVICE_TO_DEVICE,
+                    )
+                }
+            }
+
+        assertTrue(e.message.orEmpty().contains("because its backup is empty"), e.message)
+        assertFailure(BackupExecutionStage.RESTORE, BackupErrorCode.RESTORE_FAILED)
+    }
+
+    @Test
+    fun reinstallAppUninstallsAndInstallsTestedApks() = runBlocking {
+        val apk = tempFolder.newFile("app-debug.apk").toPath()
+        val controllerWithApk = controllerOnApi(34, testedApks = listOf(apk))
+        device.onShell { command ->
+            when {
+                command == "pm path $PACKAGE" -> shellOutput("package:/data/app/a/base.apk\n")
+                command == "pm uninstall $PACKAGE" -> shellOutput("Success\n")
+                command.startsWith("pm install ") -> shellOutput("Success\n")
+                else -> shellOutput()
+            }
+        }
+
+        assertSame(controllerWithApk, controllerWithApk.reinstallApp())
+        assertSame(controllerWithApk, controllerWithApk.reinstallAppAsync().get())
+        assertEquals("pm uninstall $PACKAGE", device.commands[1])
+        assertTrue(device.commands[2].startsWith("pm install -r -t -g "), device.commands[2])
+        assertEquals(
+            2,
+            device.commands.count { it.startsWith("pm install -r -t -g ") },
+            "${device.commands}",
+        )
+    }
+
+    @Test
+    fun reinstallAppThrowsWhenNoTestedApksAreAvailable() {
+        val e = assertFailsWith<IllegalStateException> { runBlocking { controller.reinstallApp() } }
+
+        assertTrue(e.message.orEmpty().contains("No APK files are available"), e.message)
+    }
+
+    /** The device that restores reinstalls the app, with the APK files of its controller. */
+    @Test
+    fun flowWithReinstallResetModeReinstallsOnTheRestoreDeviceInsteadOfClearingData() {
+        onHealthyDevice()
+        val targetDevice = FakeAdbDevice("target-serial")
+        targetDevice.onShell { command ->
+            when {
+                command.startsWith("am instrument") -> shellOutput(runnerStdout("{}"))
+                command == "pm path $PACKAGE" -> shellOutput("package:/data/app/a/base.apk\n")
+                command == "pm uninstall $PACKAGE" -> shellOutput("Success\n")
+                command.startsWith("pm install ") -> shellOutput("Success\n")
+                else -> null
+            }
+        }
+        val targetController =
+            BackupRestoreControllerImpl(
+                targetDevice.session,
+                "target-serial",
+                34,
+                PACKAGE,
+                testedApks = listOf(tempFolder.newFile("app-debug.apk").toPath()),
+                backupServiceProvider = { fakeBackupService() },
+            )
+
+        runBlocking {
+            controller.runBackupRestoreFlow(
+                PREFERENCE,
+                outputDir(),
+                BackupTransportMode.DEVICE_TO_DEVICE,
+                restoreOn = targetController,
+                resetMode = AppResetMode.REINSTALL,
+            )
+        }
+
+        val commands = "${device.commands} ${targetDevice.commands}"
+        assertTrue(
+            device.commands.none { it.startsWith("pm uninstall") || it.startsWith("pm install") },
+            commands,
+        )
+        assertTrue(
+            (device.commands + targetDevice.commands).none { it.startsWith("pm clear") },
+            commands,
+        )
+        assertTrue(targetDevice.commands.contains("pm uninstall $PACKAGE"), commands)
+        assertTrue(
+            targetDevice.commands.any { it.startsWith("pm install -r -t -g ") },
+            commands,
+        )
+    }
+
+    /** The APK files of the controller that restores count, not those of the one that backs up. */
+    @Test
+    fun flowWithReinstallResetModeFailsFastWithoutTestedApksOnTheRestoreDevice() {
+        val source =
+            controllerOnApi(34, testedApks = listOf(tempFolder.newFile("app-debug.apk").toPath()))
+
+        val e =
+            assertFailsWith<IllegalStateException> {
+                runBlocking {
+                    source.runBackupRestoreFlow(
+                        PREFERENCE,
+                        outputDir(),
+                        BackupTransportMode.DEVICE_TO_DEVICE,
+                        restoreOn = controller,
+                        resetMode = AppResetMode.REINSTALL,
+                    )
+                }
+            }
+
+        assertTrue(e.message.orEmpty().contains("No APK files are available"), e.message)
+        assertFailure(BackupExecutionStage.PRECONDITION, BackupErrorCode.UNKNOWN_ERROR, source)
+        assertTrue(device.commands.isEmpty(), "${device.commands}")
+    }
+
+    /** Android can restore a LOCAL backup as soon as the app is installed again. */
+    @Test
+    fun flowRejectsTheReinstallResetModeWithALocalBackup() {
+        val controllerWithApk =
+            controllerOnApi(34, testedApks = listOf(tempFolder.newFile("app-debug.apk").toPath()))
+
+        val e =
+            assertFailsWith<IllegalArgumentException> {
+                runBlocking {
+                    controllerWithApk.runBackupRestoreFlow(
+                        PREFERENCE,
+                        outputDir(),
+                        LOCAL,
+                        resetMode = AppResetMode.REINSTALL,
+                    )
+                }
+            }
+
+        assertEquals(
+            "AppResetMode.REINSTALL can't be used with a LOCAL backup, because Android can " +
+                "restore a local backup as soon as the app is installed again. Use " +
+                "AppResetMode.CLEAR_DATA.",
+            e.message,
+        )
+        assertFailure(
+            BackupExecutionStage.PRECONDITION,
+            BackupErrorCode.UNKNOWN_ERROR,
+            controllerWithApk,
+        )
+        assertTrue(device.commands.isEmpty(), "${device.commands}")
+    }
+
+    /** The future of a flow with a reset mode fails with what the suspending flow throws. */
+    @Test
+    fun asyncFlowFailsItsFutureForTheReinstallResetModeWithALocalBackup() {
+        val controllerWithApk =
+            controllerOnApi(34, testedApks = listOf(tempFolder.newFile("app-debug.apk").toPath()))
+
+        val e =
+            assertFailsWith<ExecutionException> {
+                controllerWithApk
+                    .runBackupRestoreFlowAsync(
+                        PREFERENCE,
+                        outputDir(),
+                        LOCAL,
+                        controllerWithApk,
+                        AppResetMode.REINSTALL,
+                    )
+                    .get()
+            }
+
+        val cause = assertIs<IllegalArgumentException>(e.cause)
+        assertTrue(cause.message.orEmpty().contains("LOCAL backup"), cause.message)
+    }
+
+    @Test
+    fun asyncFlowFailsItsFutureForTheReinstallResetModeWithoutTestedApks() {
+        val e =
+            assertFailsWith<ExecutionException> {
+                controller
+                    .runBackupRestoreFlowAsync(
+                        listOf(PREFERENCE),
+                        outputDir(),
+                        BackupTransportMode.DEVICE_TO_DEVICE,
+                        controller,
+                        AppResetMode.REINSTALL,
+                    )
+                    .get()
+            }
+
+        val cause = assertIs<IllegalStateException>(e.cause)
+        assertTrue(cause.message.orEmpty().contains("No APK files are available"), cause.message)
+    }
+
+    @Test
+    fun flowStopsBeforeRestoreWhenReinstallingFails() {
+        val controllerWithApk =
+            controllerOnApi(34, testedApks = listOf(tempFolder.newFile("app-debug.apk").toPath()))
+        var serviceRestores = 0
+        onServiceRestore = { serviceRestores++ }
+        onHealthyDevice { command ->
+            if (command.startsWith("pm install ")) {
+                shellOutput("Failure [INSTALL_FAILED_INVALID_APK]\n")
+            } else {
+                null
+            }
+        }
+
+        assertFailsWith<IOException> {
+            runBlocking {
+                controllerWithApk.runBackupRestoreFlow(
+                    PREFERENCE,
+                    outputDir(),
+                    BackupTransportMode.DEVICE_TO_DEVICE,
+                    resetMode = AppResetMode.REINSTALL,
+                )
+            }
+        }
+
+        assertFailure(
+            BackupExecutionStage.CLEAR_DATA,
+            BackupErrorCode.CLEAR_DATA_FAILED,
+            controllerWithApk,
+        )
+        assertEquals(0, serviceRestores)
+        assertTrue(
+            device.commands.none { it.contains(BackupRestoreController.ACTION_ASSERT_STORAGE) },
+            "Verification must not run after a failed reinstall: ${device.commands}",
+        )
     }
 
     /** The message of this backup service error names neither GmsCore nor the Play Store. */
@@ -2271,12 +2729,13 @@ class BackupRestoreControllerImplTest {
     }
 
     /** Returns a controller of the app on the fake device, taken to run API level [apiLevel]. */
-    private fun controllerOnApi(apiLevel: Int) =
+    private fun controllerOnApi(apiLevel: Int, testedApks: List<Path> = emptyList()) =
         BackupRestoreControllerImpl(
             device.session,
             FAKE_SERIAL,
             apiLevel,
             PACKAGE,
+            testedApks = testedApks,
             telemetryPublisher = { key, value -> publishedMetrics[key] = value },
             backupServiceProvider = { fakeBackupService() },
         )
@@ -2315,7 +2774,13 @@ class BackupRestoreControllerImplTest {
                 "backup" -> {
                     val result = backupServiceResult
                     if (result !is BackupResult.Error) {
-                        (invocation.arguments[3] as Path).toFile().writeText("archive")
+                        val path = invocation.arguments[3] as Path
+                        val writer = onServiceBackup
+                        if (writer != null) {
+                            writer(path)
+                        } else {
+                            path.toFile().writeText("archive")
+                        }
                     }
                     result
                 }
@@ -2360,6 +2825,26 @@ class BackupRestoreControllerImplTest {
 
     private fun outputDir() = tempFolder.root.toPath()
 
+    private fun writeServiceArchive(
+        archive: Path,
+        appBackup: ByteArray = ByteArray(0),
+        authBackup: ByteArray? = null,
+    ) {
+        ZipOutputStream(Files.newOutputStream(archive)).use { zip ->
+            zip.putNextEntry(ZipEntry(BackupService.METADATA_FILE))
+            zip.write("metadata".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry(BackupService.APP_DATA_FILE))
+            zip.write(appBackup)
+            zip.closeEntry()
+            if (authBackup != null) {
+                zip.putNextEntry(ZipEntry(BackupService.AUTH_DATA_FILE))
+                zip.write(authBackup)
+                zip.closeEntry()
+            }
+        }
+    }
+
     /** Returns a new marker of a LOCAL backup of [packageName] made on [serial], named [name]. */
     private fun localArchive(
         packageName: String = PACKAGE,
@@ -2393,11 +2878,19 @@ class BackupRestoreControllerImplTest {
         val SHORT_TIMEOUT: Duration = Duration.ofMillis(200)
         const val CUSTOM_POPULATE = "com.example.backup.CreateKeyAction"
         const val CUSTOM_VERIFY = "com.example.backup.VerifyKeyAction"
+
+        /** What Google Play services logs when it restores the restore key of the app. */
+        const val RESTORED_KEY_LOG =
+            "10-14 07:21:50.666 18335 18694 I Backup  : [TestingFlowsUtils] Restore Credential " +
+                "Key present for package: $PACKAGE\n" +
+                "10-14 07:21:50.700 18335 18694 I Backup  : [TestingFlowsUtils] Written 4 out " +
+                "of 4 bytes to Blockstore.\n"
         val CUSTOM_DATA =
             StorageDomain.CustomData(
                 CUSTOM_POPULATE,
                 CUSTOM_VERIFY,
-                mapOf("rp_id" to "example.com"),
+                populateArgs = mapOf("rp_id" to "example.com"),
+                verifyArgs = mapOf("rp_id" to "example.com"),
             )
     }
 }
