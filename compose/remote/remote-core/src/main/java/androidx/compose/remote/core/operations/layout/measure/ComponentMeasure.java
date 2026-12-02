@@ -43,6 +43,7 @@ public class ComponentMeasure {
     float mW;
     float mH;
     int mVisibility = Component.Visibility.VISIBLE;
+    private boolean mSelfHidden = false;
 
     private boolean mAllowsAnimation = true;
 
@@ -70,6 +71,21 @@ public class ComponentMeasure {
     /** Check if component has cached constraints matching specified parameters. */
     public boolean hasCachedConstraints(
             float minWidth, float maxWidth, float minHeight, float maxHeight) {
+        return hasCachedConstraints(minWidth, maxWidth, minHeight, maxHeight, true);
+    }
+
+    /**
+     * Check if component has cached constraints matching specified parameters.
+     *
+     * @param allowLooseCompatibility when true (legacy measure versions &lt; 5), also allows
+     *     single-axis compatibility matches; when false, requires exact constraint match.
+     */
+    public boolean hasCachedConstraints(
+            float minWidth,
+            float maxWidth,
+            float minHeight,
+            float maxHeight,
+            boolean allowLooseCompatibility) {
         if (!mHasCache) {
             return false;
         }
@@ -78,6 +94,10 @@ public class ComponentMeasure {
         if (mMinWidth == minWidth && mMaxWidth == maxWidth
                 && mMinHeight == minHeight && mMaxHeight == maxHeight) {
             return true;
+        }
+
+        if (!allowLooseCompatibility) {
+            return false;
         }
 
         // 2. Compatible vertical layout positioning pass: width constraints are identical,
@@ -129,6 +149,16 @@ public class ComponentMeasure {
         return mH;
     }
 
+    /** Marks whether a container hid itself during compositional inner measurement. */
+    public void setSelfHidden(boolean selfHidden) {
+        mSelfHidden = selfHidden;
+    }
+
+    /** Returns true when this component hid itself during compositional inner measurement. */
+    public boolean isSelfHidden() {
+        return mSelfHidden;
+    }
+
     public int getVisibility() {
         return mVisibility;
     }
@@ -152,6 +182,7 @@ public class ComponentMeasure {
         this.mW = w;
         this.mH = h;
         this.mVisibility = visibility;
+        this.mSelfHidden = false;
     }
 
     /**
@@ -164,6 +195,7 @@ public class ComponentMeasure {
         this.mW = w;
         this.mH = h;
         this.mVisibility = visibility;
+        this.mSelfHidden = false;
         this.mAllowsAnimation = true;
         this.mHasCache = false;
         this.mGeneration = 0;

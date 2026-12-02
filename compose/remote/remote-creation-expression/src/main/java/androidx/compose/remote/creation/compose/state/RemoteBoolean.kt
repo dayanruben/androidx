@@ -20,6 +20,7 @@ import androidx.annotation.ColorInt
 import androidx.annotation.RestrictTo
 import androidx.compose.remote.core.operations.utilities.IntegerExpressionEvaluator
 import androidx.compose.remote.creation.compose.capture.RemoteComposeCreationState
+import androidx.compose.remote.creation.compose.state.RemoteBoolean.Companion.fromRemoteInt
 import androidx.compose.remote.creation.compose.state.RemoteInt.Companion.createNamedRemoteInt
 import androidx.compose.remote.document.NanEncoding
 import androidx.compose.remote.document.RemoteIntId
@@ -254,7 +255,7 @@ internal val RemoteBoolean.intComparison: SelectIntCondition.IntComparison?
 internal fun RemoteBoolean(
     intValue: RemoteInt,
     cacheKey: RemoteStateCacheKey =
-        intValue.constantValueOrNull?.let { RemoteConstantCacheKey(it != 0) }
+        intValue.constantValueOrNull?.let { RemoteConstantCacheKey(it != 0, retainState = false) }
             ?: RemoteOperationCacheKey.create(BooleanOperationKey.RemoteBoolean, intValue),
     floatComparison: SelectFloatCondition.FloatComparison? = null,
     intComparison: SelectIntCondition.IntComparison? = null,
@@ -429,20 +430,22 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
             }
         }
 
-        // Peephole: flag ? flag : ifFalse
-        if (cacheKey == ifTrue.cacheKey) {
-            // flag ? flag : false  =>  flag
-            if (ifFalseConst == false) return this
-            // flag ? flag : true   =>  true
-            if (ifFalseConst == true) return ifFalse
-        }
+        if (cacheKey.isDeterministic()) {
+            // Peephole: flag ? flag : ifFalse
+            if (cacheKey == ifTrue.cacheKey) {
+                // flag ? flag : false  =>  flag
+                if (ifFalseConst == false) return this
+                // flag ? flag : true   =>  true
+                if (ifFalseConst == true) return ifFalse
+            }
 
-        // Peephole: flag ? ifTrue : flag
-        if (cacheKey == ifFalse.cacheKey) {
-            // flag ? true : flag   =>  flag
-            if (ifTrueConst == true) return this
-            // flag ? false : flag  =>  false
-            if (ifTrueConst == false) return ifTrue
+            // Peephole: flag ? ifTrue : flag
+            if (cacheKey == ifFalse.cacheKey) {
+                // flag ? true : flag   =>  flag
+                if (ifTrueConst == true) return this
+                // flag ? false : flag  =>  false
+                if (ifTrueConst == false) return ifTrue
+            }
         }
 
         val boolKey =
@@ -512,9 +515,15 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (aConst != null && bConst != null) {
             return RemoteBoolean(aConst == bConst)
         }
+        if (aConst != null) {
+            return if (aConst) other else !other
+        }
+        if (bConst != null) {
+            return if (bConst) this else !this
+        }
         if (cacheKey.isDeterministic()) {
-            if (cacheKey == other.cacheKey) return RemoteBoolean(true)
-            if (isBooleanComplement(this, other)) return RemoteBoolean(false)
+            if (cacheKey == other.cacheKey) return REMOTE_BOOLEAN_TRUE
+            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_FALSE
         }
         return RemoteBoolean(
             intValue = intValue.isEqualTo(other.intValue).intValue,
@@ -528,9 +537,15 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (aConst != null && bConst != null) {
             return RemoteBoolean(aConst != bConst)
         }
+        if (aConst != null) {
+            return if (aConst) !other else other
+        }
+        if (bConst != null) {
+            return if (bConst) !this else this
+        }
         if (cacheKey.isDeterministic()) {
-            if (cacheKey == other.cacheKey) return RemoteBoolean(false)
-            if (isBooleanComplement(this, other)) return RemoteBoolean(true)
+            if (cacheKey == other.cacheKey) return REMOTE_BOOLEAN_FALSE
+            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_TRUE
         }
         return RemoteBoolean(
             intValue = intValue.isNotEqualTo(other.intValue).intValue,
@@ -544,9 +559,12 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (aConst != null && bConst != null) {
             return RemoteBoolean(aConst || bConst)
         }
+        if (aConst == true || bConst == true) return REMOTE_BOOLEAN_TRUE
+        if (aConst == false) return other
+        if (bConst == false) return this
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return this
-            if (isBooleanComplement(this, other)) return RemoteBoolean(true)
+            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_TRUE
         }
         return RemoteBoolean(
             intValue = intValue or other.intValue,
@@ -560,9 +578,12 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (aConst != null && bConst != null) {
             return RemoteBoolean(aConst && bConst)
         }
+        if (aConst == false || bConst == false) return REMOTE_BOOLEAN_FALSE
+        if (aConst == true) return other
+        if (bConst == true) return this
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return this
-            if (isBooleanComplement(this, other)) return RemoteBoolean(false)
+            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_FALSE
         }
         return RemoteBoolean(
             intValue = intValue and other.intValue,
@@ -576,9 +597,13 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (aConst != null && bConst != null) {
             return RemoteBoolean(aConst xor bConst)
         }
+        if (aConst == false) return other
+        if (bConst == false) return this
+        if (aConst == true) return !other
+        if (bConst == true) return !this
         if (cacheKey.isDeterministic()) {
-            if (cacheKey == other.cacheKey) return RemoteBoolean(false)
-            if (isBooleanComplement(this, other)) return RemoteBoolean(true)
+            if (cacheKey == other.cacheKey) return REMOTE_BOOLEAN_FALSE
+            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_TRUE
         }
         return RemoteBoolean(
             intValue = intValue xor other.intValue,
@@ -662,7 +687,7 @@ internal enum class BooleanOperationKey(override val precedence: Int = 100) : Re
             Equal -> (args[0] as RemoteBoolean).isEqualTo(args[1] as RemoteBoolean)
             NotEqual -> (args[0] as RemoteBoolean).isNotEqualTo(args[1] as RemoteBoolean)
             ToRemoteInt -> (args[0] as RemoteBoolean).toRemoteInt()
-            RemoteBoolean -> RemoteBoolean(args[0] as RemoteInt)
+            RemoteBoolean -> fromRemoteInt(args[0] as RemoteInt)
             SelectString ->
                 (args[0] as RemoteBoolean).select(
                     args[1] as RemoteString,
@@ -741,6 +766,18 @@ private class MutableRemoteBooleanImpl(
         if (candidate is MutableRemoteBoolean) candidate else this
 }
 
+private val REMOTE_BOOLEAN_TRUE: RemoteBoolean =
+    RemoteBooleanImpl(
+        intValue = RemoteInt(1),
+        cacheKey = RemoteConstantCacheKey(true, retainState = false),
+    )
+
+private val REMOTE_BOOLEAN_FALSE: RemoteBoolean =
+    RemoteBooleanImpl(
+        intValue = RemoteInt(0),
+        cacheKey = RemoteConstantCacheKey(false, retainState = false),
+    )
+
 /**
  * Creates a [RemoteBoolean] from a literal constant [Boolean] [value].
  *
@@ -750,15 +787,7 @@ private class MutableRemoteBooleanImpl(
  * @return A [RemoteBoolean] representing the constant boolean.
  */
 public fun RemoteBoolean(value: Boolean): RemoteBoolean =
-    RemoteBoolean(
-        intValue =
-            if (value) {
-                RemoteInt(1)
-            } else {
-                RemoteInt(0)
-            },
-        cacheKey = RemoteConstantCacheKey(value),
-    )
+    if (value) REMOTE_BOOLEAN_TRUE else REMOTE_BOOLEAN_FALSE
 
 /**
  * Creates a [MutableRemoteBoolean] with an initial [Boolean] [initialValue].

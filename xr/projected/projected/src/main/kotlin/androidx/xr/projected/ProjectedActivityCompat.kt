@@ -269,29 +269,6 @@ private constructor(
 
         /**
          * Connects to the service providing features for Projected devices and returns the
-         * [ProjectedActivityCompat] when the connection is established.
-         *
-         * @param context The context to use for binding to the service.
-         * @return A [ProjectedActivityCompat] instance.
-         * @throws IllegalStateException if the projected service is not found or binding is not
-         *   permitted
-         * @deprecated Use [ProjectedActivityCompat.create(activity: Activity)] instead
-         *
-         * TODO(b/479214966): Remove this once all clients have been migrated.
-         */
-        @JvmStatic
-        @Deprecated("Use create(activity: Activity) instead")
-        public suspend fun create(context: Context): ProjectedActivityCompat {
-            val serviceConnection = ProjectedServiceConnection(context, ACTION_BIND)
-            return ProjectedActivityCompat(
-                serviceConnection,
-                projectedService = serviceConnection.connect(),
-                EmptyCoroutineContext,
-            )
-        }
-
-        /**
-         * Connects to the service providing features for Projected devices and returns the
          * ProjectedActivityCompat when the connection is established.
          *
          * @param activity The [Activity] running on a Projected device
@@ -319,7 +296,7 @@ private constructor(
             val serviceConnection = ProjectedServiceConnection(activity, ACTION_BIND)
             return ProjectedActivityCompat(
                 serviceConnection,
-                projectedService = serviceConnection.connect(),
+                projectedService = serviceConnection.connect().service,
                 coroutineContext,
             )
         }
@@ -361,7 +338,7 @@ private constructor(
             )
             val serviceConnection = ProjectedServiceConnection(activity, ACTION_BIND)
             runBlocking {
-                val projectedService = serviceConnection.connect()
+                val projectedService = serviceConnection.connect().service
                 val componentName =
                     ComponentName(activity, TrampolineRequestPermissionsOnHostActivity::class.java)
                 projectedService.launchProjectedPermissionRequest(

@@ -29,6 +29,7 @@ import android.util.Size
 import android.view.Surface
 import androidx.annotation.RequiresApi
 import androidx.camera.camera2.impl.Camera2ImplConfig
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraEffect.PREVIEW
@@ -37,6 +38,7 @@ import androidx.camera.core.CompositionSettings
 import androidx.camera.core.DynamicRange
 import androidx.camera.core.DynamicRange.HDR_UNSPECIFIED_10_BIT
 import androidx.camera.core.DynamicRange.HLG_10_BIT
+import androidx.camera.core.DynamicRange.SDR
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.FocusMeteringAction.FLAG_AE
 import androidx.camera.core.FocusMeteringAction.FLAG_AF
@@ -65,12 +67,14 @@ import androidx.camera.core.impl.CameraInternal
 import androidx.camera.core.impl.Config
 import androidx.camera.core.impl.Identifier
 import androidx.camera.core.impl.ImageFormatConstants.INTERNAL_DEFINED_IMAGE_FORMAT_PRIVATE
+import androidx.camera.core.impl.ImageOutputConfig
 import androidx.camera.core.impl.MutableOptionsBundle
 import androidx.camera.core.impl.OptionsBundle
 import androidx.camera.core.impl.PreviewConfig
 import androidx.camera.core.impl.SessionConfig.SESSION_TYPE_HIGH_SPEED
 import androidx.camera.core.impl.SessionProcessor
 import androidx.camera.core.impl.StreamSpec
+import androidx.camera.core.impl.UseCaseConfig
 import androidx.camera.core.impl.UseCaseConfig.OPTION_IS_STRICT_FRAME_RATE_REQUIRED
 import androidx.camera.core.impl.UseCaseConfig.OPTION_SESSION_TYPE
 import androidx.camera.core.impl.UseCaseConfig.OPTION_TARGET_FRAME_RATE
@@ -81,6 +85,8 @@ import androidx.camera.core.internal.CameraUseCaseAdapter.CameraException
 import androidx.camera.core.internal.TargetConfig.OPTION_TARGET_NAME
 import androidx.camera.core.internal.utils.SizeUtil.RESOLUTION_1080P
 import androidx.camera.core.processing.DefaultSurfaceProcessor
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.streamsharing.StreamSharing
 import androidx.camera.testing.fakes.FakeCamera
 import androidx.camera.testing.fakes.FakeCameraControl
@@ -102,6 +108,7 @@ import androidx.testutils.assertThrows
 import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -252,6 +259,140 @@ class CameraUseCaseAdapterTest {
 
         // Assert: StreamSharing isn't needed without stabilization.
         adapter.cameraUseCases.hasExactTypes(Preview::class.java, FakeUseCase::class.java)
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWithDefaultPreview_onSamsung_previewPrefers16x9() {
+        // Arrange: a Samsung device, affected by HdrRepeatingRequestFailureQuirk.
+        setSamsungDevice()
+        val preview = Preview.Builder().build()
+
+        // Act.
+        adapter.addUseCases(setOf(preview, createFakeVideoCaptureUseCase(HLG_10_BIT)))
+
+        // Assert.
+        assertThat(preview.getPreferredAspectRatio()).isEqualTo(AspectRatio.RATIO_16_9)
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWithAppResolutionSelector_onSamsung_previewKeepsAppSetting() {
+        // Arrange.
+        setSamsungDevice()
+        val preview =
+            Preview.Builder()
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(
+                            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+                        )
+                        .build()
+                )
+                .build()
+
+        // Act.
+        adapter.addUseCases(setOf(preview, createFakeVideoCaptureUseCase(HLG_10_BIT)))
+
+        // Assert.
+        assertThat(preview.getPreferredAspectRatio()).isEqualTo(AspectRatio.RATIO_4_3)
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWithLegacyTargetAspectRatio_onSamsung_previewKeepsAppSetting() {
+        // Arrange.
+        setSamsungDevice()
+        @Suppress("DEPRECATION")
+        val preview = Preview.Builder().setTargetAspectRatio(AspectRatio.RATIO_4_3).build()
+
+        // Act.
+        adapter.addUseCases(setOf(preview, createFakeVideoCaptureUseCase(HLG_10_BIT)))
+
+        // Assert: the default resolution selector is removed for the legacy setting.
+        assertThat(
+                preview.currentConfig.containsOption(ImageOutputConfig.OPTION_RESOLUTION_SELECTOR)
+            )
+            .isFalse()
+    }
+
+    @Test
+    fun attachSdrVideoCaptureWithDefaultPreview_onSamsung_previewPrefers4x3() {
+        // Arrange.
+        setSamsungDevice()
+        val preview = Preview.Builder().build()
+
+        // Act.
+        adapter.addUseCases(setOf(preview, createFakeVideoCaptureUseCase(SDR)))
+
+        // Assert.
+        assertThat(preview.getPreferredAspectRatio()).isEqualTo(AspectRatio.RATIO_4_3)
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWith4x3Preview_onSamsung_surfaceProcessingForceEnabled() {
+        // Arrange.
+        setSamsungDevice()
+        val video = createFakeVideoCaptureUseCase(HLG_10_BIT)
+        setPreviewAndVideoStreamSpecs(previewResolution = Size(1440, 1080))
+
+        // Act.
+        adapter.addUseCases(setOf(Preview.Builder().build(), video))
+
+        // Assert.
+        assertThat(video.isSurfaceProcessingForceEnabled()).isTrue()
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWith16x9Preview_onSamsung_surfaceProcessingNotForceEnabled() {
+        // Arrange.
+        setSamsungDevice()
+        val video = createFakeVideoCaptureUseCase(HLG_10_BIT)
+        setPreviewAndVideoStreamSpecs(previewResolution = Size(1920, 1080))
+
+        // Act.
+        adapter.addUseCases(setOf(Preview.Builder().build(), video))
+
+        // Assert.
+        assertThat(video.isSurfaceProcessingForceEnabled()).isFalse()
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWithoutPreview_onSamsung_surfaceProcessingNotForceEnabled() {
+        // Arrange.
+        setSamsungDevice()
+        val video = createFakeVideoCaptureUseCase(HLG_10_BIT)
+        setPreviewAndVideoStreamSpecs(previewResolution = Size(1920, 1080))
+
+        // Act.
+        adapter.addUseCases(setOf(video))
+
+        // Assert: the metering repeating stream uses the aspect ratio of the video instead.
+        assertThat(video.isSurfaceProcessingForceEnabled()).isFalse()
+    }
+
+    // 10-bit HDR is only supported on API 33+.
+    @org.robolectric.annotation.Config(minSdk = 33)
+    @Test
+    fun attachHdrVideoCaptureWith4x3Preview_onOtherDevice_surfaceProcessingNotForceEnabled() {
+        // Arrange.
+        val video = createFakeVideoCaptureUseCase(HLG_10_BIT)
+        setPreviewAndVideoStreamSpecs(previewResolution = Size(1440, 1080))
+
+        // Act.
+        adapter.addUseCases(setOf(Preview.Builder().build(), video))
+
+        // Assert.
+        assertThat(video.isSurfaceProcessingForceEnabled()).isFalse()
     }
 
     @Test(expected = CameraException::class)
@@ -1795,6 +1936,33 @@ class CameraUseCaseAdapterTest {
             .apply { this.supportedEffectTargets = setOf(VIDEO_CAPTURE) }
     }
 
+    private fun setSamsungDevice() {
+        ShadowBuild.setBrand("samsung")
+        ShadowBuild.setManufacturer("samsung")
+    }
+
+    private fun setPreviewAndVideoStreamSpecs(previewResolution: Size) {
+        fakeCameraDeviceSurfaceManager.setSuggestedStreamSpec(
+            CAMERA_ID,
+            PreviewConfig::class.java,
+            StreamSpec.builder(previewResolution).build(),
+        )
+        fakeCameraDeviceSurfaceManager.setSuggestedStreamSpec(
+            CAMERA_ID,
+            FakeUseCaseConfig::class.java,
+            StreamSpec.builder(Size(1920, 1080)).setDynamicRange(HLG_10_BIT).build(),
+        )
+    }
+
+    private fun UseCase.isSurfaceProcessingForceEnabled(): Boolean =
+        currentConfig.retrieveOption(UseCaseConfig.OPTION_FORCE_ENABLE_SURFACE_PROCESSING, false)
+            ?: false
+
+    private fun Preview.getPreferredAspectRatio(): Int =
+        requireNotNull(currentConfig.retrieveOption(ImageOutputConfig.OPTION_RESOLUTION_SELECTOR))
+            .aspectRatioStrategy
+            .preferredAspectRatio
+
     private fun setSamsungSm8550Device() {
         ShadowBuild.setBrand("samsung")
         ShadowBuild.setManufacturer("samsung")
@@ -2549,5 +2717,190 @@ class CameraUseCaseAdapterTest {
         assertThat(requireNotNull(preview.attachedStreamSpec).colorSpace)
             .isEqualTo(androidx.camera.core.ColorSpace.UNSPECIFIED)
         adapter.removeUseCases(listOf(preview, video))
+    }
+
+    @Test
+    fun simulateAddUseCases_doesNotMutateCameraExtendedConfig() {
+        val extensionsConfig = createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor())
+
+        // Case 1: Active camera has Extensions config; default-config simulation must not clobber
+        // it.
+        fakeCamera.setExtendedConfig(extensionsConfig)
+        val defaultAdapter = createCameraUseCaseAdapter(fakeCamera)
+        defaultAdapter.simulateAddUseCases(
+            listOf(preview),
+            /* featureGroup= */ null,
+            /* findSupportedFrameRateRanges= */ false,
+        )
+        assertThat(fakeCamera.extendedConfig).isSameInstanceAs(extensionsConfig)
+
+        // Case 2: Active camera has default config; extensions-config simulation must not clobber
+        // it.
+        fakeCamera.setExtendedConfig(CameraConfigs.defaultConfig())
+        val extensionsAdapter = createCameraUseCaseAdapter(fakeCamera, extensionsConfig)
+        extensionsAdapter.simulateAddUseCases(
+            listOf(preview),
+            /* featureGroup= */ null,
+            /* findSupportedFrameRateRanges= */ false,
+        )
+        assertThat(fakeCamera.extendedConfig).isSameInstanceAs(CameraConfigs.defaultConfig())
+    }
+
+    @SdkSuppress(minSdkVersion = 33) // 10-bit HDR only supported on API 33+
+    @Test
+    fun simulateAddUseCases_withExtensions_rejectsNonSdrConfig() {
+        val extensionsAdapter =
+            createCameraUseCaseAdapter(
+                fakeCamera,
+                createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor()),
+            )
+        val hdrUseCase = FakeUseCaseConfig.Builder().setDynamicRange(HDR_UNSPECIFIED_10_BIT).build()
+
+        assertThrows<CameraException> {
+            extensionsAdapter.simulateAddUseCases(
+                listOf(hdrUseCase),
+                /* featureGroup= */ null,
+                /* findSupportedFrameRateRanges= */ false,
+            )
+        }
+    }
+
+    @Test
+    fun simulateAddUseCases_withExtensions_rejectsRawImageCapture() {
+        val extensionsAdapter =
+            createCameraUseCaseAdapter(
+                fakeCamera,
+                createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor()),
+            )
+        val rawImageCapture =
+            ImageCapture.Builder().setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW).build()
+
+        assertThrows<CameraException> {
+            extensionsAdapter.simulateAddUseCases(
+                listOf(rawImageCapture),
+                /* featureGroup= */ null,
+                /* findSupportedFrameRateRanges= */ false,
+            )
+        }
+    }
+
+    @Test
+    fun simulateAddUseCases_withExtensions_calculatesCoexistingPlaceholder() {
+        val extensionsAdapter =
+            createCameraUseCaseAdapter(
+                fakeCamera,
+                createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor()),
+            )
+
+        val previewOnlyInfo =
+            extensionsAdapter.simulateAddUseCases(
+                listOf(preview),
+                /* featureGroup= */ null,
+                /* findSupportedFrameRateRanges= */ false,
+            )
+        assertThat(previewOnlyInfo.placeholderForExtensions).isInstanceOf(ImageCapture::class.java)
+        assertThat(containsPreview(previewOnlyInfo.cameraUseCases)).isTrue()
+        assertThat(containsImageCapture(previewOnlyInfo.cameraUseCases)).isTrue()
+
+        val imageOnlyInfo =
+            extensionsAdapter.simulateAddUseCases(
+                listOf(image),
+                /* featureGroup= */ null,
+                /* findSupportedFrameRateRanges= */ false,
+            )
+        assertThat(imageOnlyInfo.placeholderForExtensions).isInstanceOf(Preview::class.java)
+        assertThat(containsPreview(imageOnlyInfo.cameraUseCases)).isTrue()
+        assertThat(containsImageCapture(imageOnlyInfo.cameraUseCases)).isTrue()
+    }
+
+    @Test
+    fun simulateAddUseCases_withExtensions_respectsExtendedUseCaseConfigFactory() {
+        val sessionProcessor = FakeSessionProcessor()
+        val identifier = Identifier.create("extensions_analysis_restricted")
+        val restrictedFactory = UseCaseConfigFactory { captureType, _ ->
+            if (captureType == CaptureType.IMAGE_ANALYSIS) {
+                throw IllegalArgumentException("ImageAnalysis is not supported with Extensions.")
+            }
+            null
+        }
+        val restrictedExtensionsConfig =
+            object : CameraConfig {
+                override fun getUseCaseConfigFactory(): UseCaseConfigFactory = restrictedFactory
+
+                override fun getCompatibilityId(): Identifier = identifier
+
+                override fun getConfig(): Config = OptionsBundle.emptyBundle()
+
+                override fun getSessionProcessor(
+                    valueIfMissing: SessionProcessor?
+                ): SessionProcessor? = sessionProcessor
+            }
+        val extensionsAdapter = createCameraUseCaseAdapter(fakeCamera, restrictedExtensionsConfig)
+
+        assertThrows<CameraException> {
+                extensionsAdapter.simulateAddUseCases(
+                    listOf(analysis),
+                    /* featureGroup= */ null,
+                    /* findSupportedFrameRateRanges= */ false,
+                )
+            }
+            .hasCauseThat()
+            .hasMessageThat()
+            .contains("ImageAnalysis is not supported with Extensions.")
+    }
+
+    @Test
+    fun simulateAddUseCases_withCoexistingExtensionsAndImageOnly_succeedsOffMainThreadWithoutSettingSurfaceProvider() {
+        val extensionsAdapter =
+            createCameraUseCaseAdapter(
+                fakeCamera,
+                createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor()),
+            )
+        val backgroundExecutor = Executors.newSingleThreadExecutor()
+        try {
+            val imageOnlyInfo =
+                backgroundExecutor
+                    .submit<CalculatedUseCaseInfo> {
+                        extensionsAdapter.simulateAddUseCases(
+                            listOf(image),
+                            /* featureGroup= */ null,
+                            /* findSupportedFrameRateRanges= */ false,
+                        )
+                    }
+                    .get(5, TimeUnit.SECONDS)
+
+            val placeholder = imageOnlyInfo.placeholderForExtensions as Preview
+            assertThat(placeholder.surfaceProvider).isNull()
+        } finally {
+            backgroundExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun addAndRemoveUseCases_withCoexistingExtensions_setsPlaceholderPreviewSurfaceProvider() {
+        val adapter1 =
+            createCameraUseCaseAdapter(
+                fakeCamera,
+                createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor()),
+            )
+        val image1 = ImageCapture.Builder().build()
+        adapter1.addUseCases(listOf(image1))
+        val placeholderAfterAdd = adapter1.cameraUseCases.filterIsInstance<Preview>().single()
+        assertThat(placeholderAfterAdd.surfaceProvider).isNotNull()
+        adapter1.removeUseCases(listOf(image1))
+
+        val adapter2 =
+            createCameraUseCaseAdapter(
+                fakeCamera,
+                createCoexistingRequiredRuleCameraConfig(FakeSessionProcessor()),
+            )
+        val preview2 = Preview.Builder().build()
+        val image2 = ImageCapture.Builder().build()
+        adapter2.addUseCases(listOf(preview2, image2))
+        adapter2.removeUseCases(listOf(preview2))
+        val placeholderAfterRemove = adapter2.cameraUseCases.filterIsInstance<Preview>().single()
+        assertThat(placeholderAfterRemove).isNotSameInstanceAs(preview2)
+        assertThat(placeholderAfterRemove.surfaceProvider).isNotNull()
+        adapter2.removeUseCases(listOf(image2))
     }
 }
