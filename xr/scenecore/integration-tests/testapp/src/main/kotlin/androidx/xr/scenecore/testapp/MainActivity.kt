@@ -87,8 +87,10 @@ import androidx.xr.scenecore.testapp.meshentity.MeshEntityActivity
 import androidx.xr.scenecore.testapp.model.GltfModelAnimationActivity
 import androidx.xr.scenecore.testapp.model.GltfModelMaterialTextureActivity
 import androidx.xr.scenecore.testapp.movable.MovableActivity
+import androidx.xr.scenecore.testapp.panelblendmode.PanelBlendModeTestActivity
 import androidx.xr.scenecore.testapp.panelcoordinate.PanelCoordinateActivity
 import androidx.xr.scenecore.testapp.panelroundedcorner.PanelRoundedCornerActivity
+import androidx.xr.scenecore.testapp.rotatable.RotatableActivity
 import androidx.xr.scenecore.testapp.sceneviewer.SceneViewerActivity
 import androidx.xr.scenecore.testapp.spatialaudio.SpatialAudioActivity
 import androidx.xr.scenecore.testapp.spatialaudio.SpatialAudioComponentsActivity
@@ -376,6 +378,8 @@ class MainActivity : AppCompatActivity() {
 
             Tests.MOVABLE_PANEL_TEST.test -> startActivity(createIntent<MovableActivity>())
 
+            Tests.ROTATABLE_COMPONENT_TEST.test -> startActivity(createIntent<RotatableActivity>())
+
             Tests.INPUT_MOVE_RESIZE_1_TEST.test -> {
                 val intent = Intent(this@MainActivity, InputMoveResizeTestActivity::class.java)
                 intent.putExtra("MAIN_PANEL_TITLE", getString(R.string.cuj_input_move_resize_test))
@@ -460,6 +464,9 @@ class MainActivity : AppCompatActivity() {
             Tests.GLTF_MODEL_ANIMATION_TEST.test ->
                 startActivity(createIntent<GltfModelAnimationActivity>())
 
+            Tests.PANEL_BLEND_MODE_TEST.test ->
+                startActivity(createIntent<PanelBlendModeTestActivity>())
+
             else -> {
                 Log.i(ACTIVITY_NAME, "DO_NOTHING")
             }
@@ -532,6 +539,10 @@ class MainActivity : AppCompatActivity() {
                             R.string.cuj_panel_coordinates_test,
                             Tests.PANEL_COORDINATES_TEST.test,
                         ),
+                        TestCase(
+                            R.string.cuj_panel_blend_mode_test,
+                            Tests.PANEL_BLEND_MODE_TEST.test,
+                        ),
                         TestCase(R.string.cuj_activity_panel_test, Tests.ACTIVITY_PANEL_TEST.test),
                     ),
                 "INTERACTION & MOVEMENT" to
@@ -547,6 +558,10 @@ class MainActivity : AppCompatActivity() {
                         TestCase(
                             R.string.cuj_resizeable_component_test,
                             Tests.INPUT_MOVE_RESIZE_3_TEST.test,
+                        ),
+                        TestCase(
+                            R.string.cuj_rotatable_component_test,
+                            Tests.ROTATABLE_COMPONENT_TEST.test,
                         ),
                         TestCase(R.string.cuj_movable_test, Tests.MOVABLE_PANEL_TEST.test),
                         TestCase(R.string.cuj_hit_test, Tests.DIGITAL_HIT_TEST.test),
@@ -646,5 +661,7 @@ class MainActivity : AppCompatActivity() {
         MESH_ENTITY_TEST(30),
         SPATIAL_AUDIO_COMPONENTS_TEST(31),
         HAND_TRACKING_TEST(32),
+        PANEL_BLEND_MODE_TEST(33),
+        ROTATABLE_COMPONENT_TEST(34),
     }
 }

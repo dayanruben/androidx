@@ -32,7 +32,11 @@ import java.util.UUID
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.time.Duration as KotlinDuration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -48,56 +52,85 @@ import kotlinx.coroutines.withTimeoutOrNull
  * assemble shell strings themselves.
  *
  * @property serialNumber the serial number of the device
+ * @param taskRemovalSettleTime how long after a data clear that removes a task of the app the
+ *   device can still kill the processes of the app
+ * @param taskRemovalTimeout how long after such a data clear to wait for the task to go, at most
+ * @param defaultCommandTimeout default time limit for a shell command or file transfer
+ * @param installTimeout time limit for pushing and installing an APK
  */
-internal class BackupDeviceShell(private val adbSession: AdbSession, val serialNumber: String) {
+internal class BackupDeviceShell(
+    private val adbSession: AdbSession,
+    val serialNumber: String,
+    private val taskRemovalSettleTime: KotlinDuration = TASK_REMOVAL_SETTLE_TIME,
+    private val taskRemovalTimeout: KotlinDuration = TASK_REMOVAL_TIMEOUT,
+    private val defaultCommandTimeout: KotlinDuration = DEFAULT_COMMAND_TIMEOUT,
+    private val installTimeout: KotlinDuration = INSTALL_TIMEOUT,
+) {
 
     private val device = DeviceSelector.fromSerialNumber(serialNumber)
 
     private val logger = Logger.getLogger(BackupDeviceShell::class.java.name)
 
-    /** Runs [command] through the device shell and returns its output. */
-    suspend fun exec(command: String): ShellCommandOutput {
+    /**
+     * Runs [command] through the device shell within [timeout] and returns its output.
+     *
+     * @throws IOException if the command does not finish within [timeout]
+     */
+    suspend fun exec(
+        command: String,
+        timeout: KotlinDuration = defaultCommandTimeout,
+    ): ShellCommandOutput {
         logCommand(command)
-        @Suppress("AdbDeviceServicesCommand")
-        return adbSession.deviceServices.shellAsText(device, command)
+        return withTimeoutOrNull(timeout) {
+            @Suppress("AdbDeviceServicesCommand")
+            adbSession.deviceServices.shellAsText(device, command)
+        } ?: throw IOException(commandTimeoutMessage(command, timeout))
     }
 
     /**
-     * Runs [command] through the device shell, closing the shell stream and returning as soon as
-     * stdout prints a line that fully matches [lastLine] (which signals `adbd` to terminate the
-     * remote process). The output holds stdout up to and including that line and stderr up to then,
-     * with exit code 0.
+     * Runs [command] through the device shell within [timeout], closing the shell stream and
+     * returning as soon as stdout prints a line that fully matches [lastLine] (which signals `adbd`
+     * to terminate the remote process). The output holds stdout up to and including that line and
+     * stderr up to then, with exit code 0.
      *
      * If no line matches, returns the whole output when the command exits, as the other `exec`
      * does.
+     *
+     * @throws IOException if the command does not finish within [timeout]
      */
-    suspend fun exec(command: String, lastLine: Regex): ShellCommandOutput {
+    suspend fun exec(
+        command: String,
+        lastLine: Regex,
+        timeout: KotlinDuration = defaultCommandTimeout,
+    ): ShellCommandOutput {
         logCommand(command)
         val stdout = mutableListOf<String>()
         val stderr = mutableListOf<String>()
         var exitCode = 0
-        @Suppress("AdbDeviceServicesCommand")
-        adbSession.deviceServices
-            .shellAsLines(device, command)
-            // Ending the collection closes the shell stream, on which the device signals the
-            // command to end.
-            .takeWhile { output ->
-                when (output) {
-                    is ShellCommandOutputElement.StdoutLine -> {
-                        stdout += output.contents
-                        !lastLine.matches(output.contents)
-                    }
-                    is ShellCommandOutputElement.StderrLine -> {
-                        stderr += output.contents
-                        true
-                    }
-                    is ShellCommandOutputElement.ExitCode -> {
-                        exitCode = output.exitCode
-                        true
+        withTimeoutOrNull(timeout) {
+            @Suppress("AdbDeviceServicesCommand")
+            adbSession.deviceServices
+                .shellAsLines(device, command)
+                // Ending the collection closes the shell stream, on which the device signals the
+                // command to end.
+                .takeWhile { output ->
+                    when (output) {
+                        is ShellCommandOutputElement.StdoutLine -> {
+                            stdout += output.contents
+                            !lastLine.matches(output.contents)
+                        }
+                        is ShellCommandOutputElement.StderrLine -> {
+                            stderr += output.contents
+                            true
+                        }
+                        is ShellCommandOutputElement.ExitCode -> {
+                            exitCode = output.exitCode
+                            true
+                        }
                     }
                 }
-            }
-            .collect()
+                .collect()
+        } ?: throw IOException(commandTimeoutMessage(command, timeout))
         // The last line of each stream is the text after its last line break, even when empty.
         return ShellCommandOutput(stdout.joinToString("\n"), stderr.joinToString("\n"), exitCode)
     }
@@ -108,29 +141,51 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
         }
     }
 
-    /** Copies [devicePath] from the device to [hostPath]. */
-    suspend fun pullFile(devicePath: String, hostPath: Path) {
-        adbSession.channelFactory.createFile(hostPath).use { output ->
-            adbSession.deviceServices.sync(device).use { sync ->
-                sync.recv(devicePath, output, null)
-            }
-        }
+    private fun commandTimeoutMessage(command: String, timeout: KotlinDuration): String {
+        val summary =
+            if (command.length <= MAX_TIMEOUT_COMMAND_CHARS) command
+            else command.take(MAX_TIMEOUT_COMMAND_CHARS) + "..."
+        return "Command '$summary' on $serialNumber timed out after $timeout"
     }
 
     /**
-     * Copies [hostPath] to [devicePath] on the device, which gets the permission bits [mode]: by
-     * default readable by every user, as the package manager needs for an APK.
+     * Copies [devicePath] from the device to [hostPath] within [timeout].
+     *
+     * @throws IOException if the transfer does not finish within [timeout]
+     */
+    suspend fun pullFile(
+        devicePath: String,
+        hostPath: Path,
+        timeout: KotlinDuration = defaultCommandTimeout,
+    ) {
+        withTimeoutOrNull(timeout) {
+            adbSession.channelFactory.createFile(hostPath).use { output ->
+                adbSession.deviceServices.sync(device).use { sync ->
+                    sync.recv(devicePath, output, null)
+                }
+            }
+        } ?: throw IOException(commandTimeoutMessage("pull $devicePath", timeout))
+    }
+
+    /**
+     * Copies [hostPath] to [devicePath] on the device within [timeout], which gets the permission
+     * bits [mode]: by default readable by every user, as the package manager needs for an APK.
+     *
+     * @throws IOException if the transfer does not finish within [timeout]
      */
     suspend fun pushFile(
         hostPath: Path,
         devicePath: String,
         mode: RemoteFileMode = PUSHED_FILE_MODE,
+        timeout: KotlinDuration = defaultCommandTimeout,
     ) {
-        adbSession.channelFactory.openFile(hostPath).use { input ->
-            adbSession.deviceServices.sync(device).use { sync ->
-                sync.send(input, devicePath, mode, null, null)
+        withTimeoutOrNull(timeout) {
+            adbSession.channelFactory.openFile(hostPath).use { input ->
+                adbSession.deviceServices.sync(device).use { sync ->
+                    sync.send(input, devicePath, mode, null, null)
+                }
             }
-        }
+        } ?: throw IOException(commandTimeoutMessage("push $devicePath", timeout))
     }
 
     /** Deletes [devicePath] on the device, if it exists. */
@@ -139,11 +194,35 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
     }
 
     /**
-     * Runs the instrumentation [component] with string [args], waits for it to finish, and returns
-     * what it printed.
+     * Writes [line] and a line break to [devicePath] on the device, in place of what the file
+     * holds. Only the shell user can read a file that this creates.
+     *
+     * @throws IOException if the file can't be written
      */
-    suspend fun instrument(component: String, args: Map<String, String>): String =
-        exec(instrumentCommand(component, args)).stdout
+    suspend fun writeLine(devicePath: String, line: String) {
+        val quotedPath = quote(devicePath)
+        val output =
+            exec("umask 077; rm -f -- $quotedPath && printf '%s\\n' ${quote(line)} > $quotedPath")
+        if (output.exitCode != 0) {
+            throw commandFailure(
+                "Failed to write $devicePath (exit code ${output.exitCode})",
+                output.stderr,
+                output.stdout,
+            )
+        }
+    }
+
+    /**
+     * Runs the instrumentation [component] with string [args], waits for it to finish within
+     * [timeout], and returns what it printed.
+     *
+     * @throws IOException if the instrumentation command does not finish within [timeout]
+     */
+    suspend fun instrument(
+        component: String,
+        args: Map<String, String>,
+        timeout: KotlinDuration = defaultCommandTimeout,
+    ): String = exec(instrumentCommand(component, args), timeout).stdout
 
     /**
      * Starts an activity and waits for it to launch.
@@ -255,11 +334,65 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
 
     /** Returns cached read-only (`ro.*`) system properties of the device. */
     suspend fun readonlyProperties(): Map<String, String> =
-        adbSession.deviceServices.deviceProperties(device).allReadonly()
+        withTimeoutOrNull(defaultCommandTimeout) {
+            adbSession.deviceServices.deviceProperties(device).allReadonly()
+        } ?: throw IOException(commandTimeoutMessage("getprop", defaultCommandTimeout))
 
     /** Returns the value of the system property [name], or null if it isn't set. */
-    suspend fun getProperty(name: String): String? =
-        exec("getprop ${quoteIfNeeded(name)}").stdout.trim().ifEmpty { null }
+    suspend fun getProperty(
+        name: String,
+        timeout: KotlinDuration = defaultCommandTimeout,
+    ): String? = exec("getprop ${quoteIfNeeded(name)}", timeout).stdout.trim().ifEmpty { null }
+
+    /**
+     * Waits until `sys.boot_completed` reports `"1"`, up to [timeout].
+     *
+     * @throws IOException if the device does not finish booting within [timeout]
+     */
+    suspend fun waitForBootCompleted(
+        timeout: KotlinDuration = BOOT_COMPLETED_TIMEOUT,
+        pollInterval: KotlinDuration = BOOT_POLL_INTERVAL,
+    ) {
+        val start = TimeSource.Monotonic.markNow()
+        while (true) {
+            val remainingBefore = timeout - start.elapsedNow()
+            if (remainingBefore <= KotlinDuration.ZERO) {
+                throw bootCompletedTimeout(timeout)
+            }
+            val callTimeout = minOf(defaultCommandTimeout, remainingBefore)
+            val bootCompleted =
+                try {
+                    getProperty(PROP_BOOT_COMPLETED, callTimeout)
+                } catch (e: IOException) {
+                    val timedOutByCommand =
+                        e.message ==
+                            commandTimeoutMessage("getprop $PROP_BOOT_COMPLETED", callTimeout)
+                    if (
+                        timedOutByCommand &&
+                            (callTimeout == remainingBefore ||
+                                timeout - start.elapsedNow() <= KotlinDuration.ZERO)
+                    ) {
+                        throw bootCompletedTimeout(timeout, e)
+                    }
+                    throw e
+                }
+            if (bootCompleted == "1") return
+            val remaining = timeout - start.elapsedNow()
+            if (remaining <= KotlinDuration.ZERO) {
+                throw bootCompletedTimeout(timeout)
+            }
+            delay(minOf(pollInterval, remaining))
+        }
+    }
+
+    private fun bootCompletedTimeout(
+        timeout: KotlinDuration,
+        cause: Throwable? = null,
+    ): IOException =
+        IOException(
+            "Device $serialNumber did not finish booting (sys.boot_completed != 1) within $timeout",
+            cause,
+        )
 
     /**
      * Takes [packageName] out of the stopped state (`FLAG_STOPPED`), if it is in it.
@@ -327,10 +460,199 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
             ?.toBooleanStrict()
     }
 
+    /**
+     * Returns the runtime permissions currently granted to [packageName] for user 0, excluding
+     * one-time grants.
+     */
+    suspend fun grantedRuntimePermissions(packageName: String): List<String> {
+        val entry =
+            exec("dumpsys package ${quoteIfNeeded(packageName)}")
+                .stdout
+                .lines()
+                .dropWhile { it != "Packages:" }
+                .drop(1)
+        if (entry.firstOrNull()?.startsWith("  Package [$packageName] (") != true)
+            return emptyList()
+        return entry
+            .drop(1)
+            .takeWhile { it.isEmpty() || it.startsWith("    ") }
+            .dropWhile { !it.startsWith("    User 0:") }
+            .drop(1)
+            .takeWhile { it.isEmpty() || it.startsWith("      ") }
+            .dropWhile { it != "      runtime permissions:" }
+            .drop(1)
+            .takeWhile { it.startsWith("        ") }
+            .filter { it.contains("granted=true") && !it.contains("ONE_TIME") }
+            .map { it.trim().substringBefore(':').trim() }
+            .filter { it.isNotEmpty() && !it.any(Char::isWhitespace) }
+            .distinct()
+    }
+
+    /**
+     * Grants each runtime permission in [permissions] to [packageName] on a best-effort basis.
+     *
+     * Non-grantable permissions are logged and skipped so isolation never fails a test because of a
+     * permission that `pm grant` cannot restore.
+     */
+    suspend fun grantRuntimePermissions(packageName: String, permissions: List<String>) {
+        if (permissions.isEmpty()) return
+        val pkg = quoteIfNeeded(packageName)
+        for (permission in permissions) {
+            try {
+                val output = exec("pm grant $pkg ${quoteIfNeeded(permission)}")
+                if (output.exitCode != 0 || output.stderr.isNotBlank()) {
+                    logger.warning(
+                        commandFailureMessage(
+                            "Failed to grant permission $permission to $packageName " +
+                                "(exit code ${output.exitCode})",
+                            output.stderr,
+                            output.stdout,
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warning(
+                    "Failed to grant permission $permission to $packageName: ${e.message}"
+                )
+            }
+        }
+    }
+
     /** Force-stops [packageName]. */
     suspend fun forceStop(packageName: String) {
         logger.info("Force-stopping $packageName...")
         exec("am force-stop ${quoteIfNeeded(packageName)}")
+    }
+
+    /**
+     * Returns the backup transports reported by `bmgr list transports` and whichever transport is
+     * marked selected.
+     */
+    suspend fun listBackupTransports(): BackupTransportList {
+        var selected: String? = null
+        val available = mutableListOf<String>()
+        for (rawLine in exec("bmgr list transports").stdout.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            val isSelected = trimmed.startsWith("*")
+            val name = if (isSelected) trimmed.removePrefix("*").trim() else trimmed
+            if (name.isNotEmpty() && !name.any(Char::isWhitespace)) {
+                available += name
+                if (isSelected && selected == null) selected = name
+            }
+        }
+        return BackupTransportList(selected, available)
+    }
+
+    /** The transports returned by `bmgr list transports`, and whichever one is selected. */
+    data class BackupTransportList(val selected: String?, val available: List<String>)
+
+    /** The value of an Android secure setting: either explicitly set or absent (`null`). */
+    sealed interface SecureSettingState {
+        data object Unset : SecureSettingState
+
+        data class Value(val value: String) : SecureSettingState
+    }
+
+    /**
+     * Snapshot of the device backup settings that Google Play services testing flows mutate.
+     *
+     * Any field that could not be read from the device is null and left untouched on restore.
+     */
+    data class TestingFlowSettings(
+        val bmgrEnabled: Boolean?,
+        val selectedTransport: String?,
+        val enableTestingFlows: SecureSettingState?,
+        val testingFlowsType: SecureSettingState?,
+    )
+
+    /** Reads the device backup settings mutated by Google Play services testing flows. */
+    suspend fun readTestingFlowSettings(): TestingFlowSettings =
+        TestingFlowSettings(
+            bmgrEnabled = readBestEffort("bmgr enabled") { readBmgrEnabled() },
+            selectedTransport =
+                readBestEffort("bmgr list transports") { listBackupTransports().selected },
+            enableTestingFlows =
+                readBestEffort(SETTING_ENABLE_TESTING_FLOWS) {
+                    readSecureSetting(SETTING_ENABLE_TESTING_FLOWS)
+                },
+            testingFlowsType =
+                readBestEffort(SETTING_TESTING_FLOWS_TYPE) {
+                    readSecureSetting(SETTING_TESTING_FLOWS_TYPE)
+                },
+        )
+
+    /**
+     * Restores the device backup settings captured in [settings] on a best-effort basis.
+     *
+     * Each step runs independently so a failure in one command does not skip restoring the rest.
+     */
+    suspend fun restoreTestingFlowSettings(settings: TestingFlowSettings) {
+        // Restore transport and testing-flow flags before disabling bmgr, mirroring teardown order.
+        settings.selectedTransport?.let { transport ->
+            runBestEffort("restore backup transport $transport") {
+                exec("bmgr transport ${quote(transport)}")
+            }
+        }
+        restoreSecureSetting(SETTING_ENABLE_TESTING_FLOWS, settings.enableTestingFlows)
+        restoreSecureSetting(SETTING_TESTING_FLOWS_TYPE, settings.testingFlowsType)
+        settings.bmgrEnabled?.let { enabled ->
+            runBestEffort("restore bmgr enabled=$enabled") { exec("bmgr enable $enabled") }
+        }
+    }
+
+    private suspend fun readBmgrEnabled(): Boolean? =
+        when (exec("bmgr enabled").stdout.trim()) {
+            "Backup Manager currently enabled" -> true
+            "Backup Manager currently disabled" -> false
+            else -> null
+        }
+
+    private suspend fun readSecureSetting(key: String): SecureSettingState? {
+        val output = exec("settings get secure ${quoteIfNeeded(key)}")
+        if (output.exitCode != 0) return null
+        val value = output.stdout.trim()
+        return when {
+            value.isEmpty() -> null
+            value == "null" -> SecureSettingState.Unset
+            else -> SecureSettingState.Value(value)
+        }
+    }
+
+    private suspend fun restoreSecureSetting(key: String, state: SecureSettingState?) {
+        when (state) {
+            null -> return
+            SecureSettingState.Unset ->
+                runBestEffort("delete secure setting $key") {
+                    exec("settings delete secure ${quoteIfNeeded(key)}")
+                }
+            is SecureSettingState.Value ->
+                runBestEffort("restore secure setting $key") {
+                    exec("settings put secure ${quoteIfNeeded(key)} ${quoteIfNeeded(state.value)}")
+                }
+        }
+    }
+
+    private suspend inline fun <T> readBestEffort(label: String, block: () -> T?): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warning("Failed to read $label on $serialNumber: ${e.message}")
+            null
+        }
+
+    private suspend inline fun runBestEffort(label: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warning("Failed to $label on $serialNumber: ${e.message}")
+        }
     }
 
     /**
@@ -371,11 +693,30 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
     data class BackupManagerState(val isEnabled: Boolean, val selectedTransport: String)
 
     /**
-     * Clears the data of [packageName].
+     * Clears the data of [packageName]. Stops the app before clearing so background workers and
+     * services cannot race with `pm clear`. If the app had a task before being stopped and cleared,
+     * returns only once the device is done with removing it, so that it no longer kills processes
+     * of the app on account of it.
      *
      * @throws IOException if the package manager does not report success
      */
     suspend fun clearPackageData(packageName: String) {
+        // Clearing the data of an app removes its tasks. When an activity of such a task was on
+        // the screen, Android 14 and later put off killing the processes of the app until that
+        // activity is destroyed, or for one second at most. They then kill the processes that the
+        // app has by then, such as the one of a device action that was started in the meantime.
+        //
+        // Nothing on the device tells that this kill is still to come: the task leaves the recent
+        // tasks at once, the old process is gone when `pm clear` returns, and the task can leave
+        // the task list well before the second is over. Inspect the task list BEFORE force-stopping
+        // or clearing so that an `am force-stop` tearing down an activity cannot hide a task that
+        // still triggers the deferred process-group kill. Without a task there is nothing to wait
+        // for.
+        val hadTask = hasTask(packageName)
+        // Stop running services and scheduled background work (such as WorkManager workers) before
+        // wiping app data so they cannot restart and race with `pm clear`.
+        forceStop(packageName)
+        val start = TimeSource.Monotonic.markNow()
         val output = exec("pm clear ${quoteIfNeeded(packageName)}")
         // `pm clear` prints "Success" on stdout when the data was removed. Otherwise it prints
         // "Failed", or the exception that stopped it, on stderr with a non-zero exit code.
@@ -388,7 +729,32 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
                 output.stdout,
             )
         }
+        if (!hadTask) return
+        logger.info("Waiting for the device to remove the task of $packageName...")
+        delay(taskRemovalSettleTime - start.elapsedNow())
+        while (hasTask(packageName)) {
+            if (start.elapsedNow() >= taskRemovalTimeout) {
+                logger.warning(
+                    "$packageName still has a task $taskRemovalTimeout after its data was cleared."
+                )
+                return
+            }
+            delay(TASK_POLL_INTERVAL)
+        }
     }
+
+    /** Returns whether the task list of the device has a task that [packageName] started. */
+    private suspend fun hasTask(packageName: String): Boolean =
+        // `am stack list` prints each task on a line of its own, with the activity or the package
+        // that started it:
+        //
+        //   RootTask id=42 bounds=[0,0][1080,2400] displayId=0 userId=0
+        //    configuration={1.0 310mcc260mnc [en_US] ...}
+        //     taskId=42: com.example.app/com.example.app.MainActivity bounds=[0,0][1080,2400] ...
+        exec("am stack list").stdout.lineSequence().any { line ->
+            val startedBy = TASK_LINE.matchEntire(line.trim())?.groupValues?.get(1)
+            startedBy == packageName || startedBy?.startsWith("$packageName/") == true
+        }
 
     /**
      * Installs [apkFile] with the package manager [options].
@@ -401,11 +767,11 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
         val stagedApk = "$STAGING_DIR/backup_test_${UUID.randomUUID()}.apk"
         withCleanup(cleanup = { removeFile(stagedApk) }) {
             logger.info("Pushing APK: ${apkFile.toAbsolutePath()} to device staging area...")
-            pushFile(apkFile, stagedApk)
+            pushFile(apkFile, stagedApk, timeout = installTimeout)
 
             logger.info("Installing staged APK via pm install...")
             val flags = options.joinToString(" ") { quoteIfNeeded(it) }
-            val output = exec("pm install $flags ${quote(stagedApk)}")
+            val output = exec("pm install $flags ${quote(stagedApk)}", timeout = installTimeout)
             // `pm install` prints "Success" on stdout. It reports a rejected package as
             // "Failure [<reason>]" on stdout, and an error such as an unreadable APK on stderr with
             // a non-zero exit code.
@@ -505,6 +871,46 @@ internal class BackupDeviceShell(private val adbSession: AdbSession, val serialN
         /** Where APKs are pushed before they are installed, which the package manager can read. */
         private const val STAGING_DIR = "/data/local/tmp"
         private const val ACTIVITY_SETTLE_DELAY_MS = 500L
+
+        /** Default time limit for a shell command or file transfer. */
+        internal val DEFAULT_COMMAND_TIMEOUT = 2.minutes
+
+        /** Time limit for pushing and installing an APK. */
+        internal val INSTALL_TIMEOUT = 5.minutes
+
+        /** Maximum characters of a shell command included in a timeout error message. */
+        private const val MAX_TIMEOUT_COMMAND_CHARS = 200
+
+        /** Default time limit to wait for `sys.boot_completed` to report `"1"`. */
+        private val BOOT_COMPLETED_TIMEOUT = 60.seconds
+
+        /**
+         * Interval between `sys.boot_completed` polls while waiting for a device to finish boot.
+         */
+        private val BOOT_POLL_INTERVAL = 500.milliseconds
+
+        private const val PROP_BOOT_COMPLETED = "sys.boot_completed"
+        private const val SETTING_ENABLE_TESTING_FLOWS = "backup_enable_testing_flows"
+        private const val SETTING_TESTING_FLOWS_TYPE = "backup_testing_flows_type"
+
+        /**
+         * How long after a data clear that removes a task the device can still kill the processes
+         * of the app: the one second that Android gives the last activity of the task to be
+         * destroyed, and half a second more for a device that is busy.
+         */
+        private val TASK_REMOVAL_SETTLE_TIME = 1500.milliseconds
+
+        /** How long after a data clear to wait for the task that it removes to go, at most. */
+        private val TASK_REMOVAL_TIMEOUT = 3.seconds
+
+        /** How long to wait before looking again for a task that is still listed. */
+        private val TASK_POLL_INTERVAL = 100.milliseconds
+
+        /**
+         * A task line of `am stack list`, without its indentation: `taskId=<id>:`, then the
+         * activity that started the task as `<package>/<class>`, or only its package.
+         */
+        private val TASK_LINE = Regex("""taskId=\d+: (\S+)(?: .*)?""")
 
         /** `rwxrwxrwx`, so the package manager can read the staged file. */
         private val PUSHED_FILE_MODE = RemoteFileMode.fromModeBits(511)

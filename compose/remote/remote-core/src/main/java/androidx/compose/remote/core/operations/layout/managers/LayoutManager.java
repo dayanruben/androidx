@@ -38,11 +38,77 @@ import androidx.compose.remote.core.operations.layout.measure.Size;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
+import java.util.ArrayList;
+
 /** Base class for layout managers -- resizable components. */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public abstract class LayoutManager extends LayoutComponent implements Measurable {
 
     private final @NonNull Size mCachedWrapSize = new Size(0f, 0f);
+    private @Nullable ArrayList<Component> mPriorityOrderedChildren = null;
+    private boolean mPriorityOrderComputed = false;
+    private boolean mPriorityOrderFloatCompare = false;
+    private int mPriorityOrderOrientation = -1;
+    private int mPriorityOrderChildCount = -1;
+
+    /**
+     * Precomputes and caches the priority-ordered children list for a collapsible container. Since
+     * the child list and {@code CollapsiblePriorityModifierOperation} values are fixed at
+     * inflation, subsequent measure passes reuse the cached order in O(1) without sorting or
+     * allocating.
+     */
+    protected void cachePriorityOrderedChildren(int orientation) {
+        mPriorityOrderComputed = false;
+        getPriorityOrderedChildren(orientation, true);
+    }
+
+    /**
+     * Returns children ordered by collapsible priority for {@code orientation}, caching the result
+     * so repeated measure passes neither re-sort nor allocate. Returns {@code mChildrenComponents}
+     * directly when no child has a priority modifier for {@code orientation}.
+     */
+    public @NonNull ArrayList<Component> getPriorityOrderedChildren(
+            int orientation, boolean useFloatCompare) {
+        int childCount = mChildrenComponents.size();
+        if (mPriorityOrderComputed
+                && mPriorityOrderOrientation == orientation
+                && mPriorityOrderChildCount == childCount
+                && (mPriorityOrderedChildren == null
+                        || mPriorityOrderFloatCompare == useFloatCompare)) {
+            return mPriorityOrderedChildren != null
+                    ? mPriorityOrderedChildren
+                    : mChildrenComponents;
+        }
+
+        boolean hasPriorities = false;
+        for (int i = 0; i < childCount; i++) {
+            Component child = mChildrenComponents.get(i);
+            if (child instanceof LayoutComponent
+                    && ((LayoutComponent) child)
+                                    .getComponentModifiers()
+                                    .getCollapsiblePriorityModifier(orientation)
+                            != null) {
+                hasPriorities = true;
+                break;
+            }
+        }
+
+        mPriorityOrderComputed = true;
+        mPriorityOrderOrientation = orientation;
+        mPriorityOrderChildCount = childCount;
+        mPriorityOrderFloatCompare = useFloatCompare;
+
+        if (!hasPriorities) {
+            mPriorityOrderedChildren = null;
+            return mChildrenComponents;
+        }
+        if (mPriorityOrderedChildren == null) {
+            mPriorityOrderedChildren = new ArrayList<>(childCount);
+        }
+        CollapsiblePriority.sortInto(
+                mChildrenComponents, mPriorityOrderedChildren, orientation, useFloatCompare);
+        return mPriorityOrderedChildren;
+    }
 
     @SuppressWarnings("UnusedVariable")
     private static final int INSET_WRAP_MEASURE = 2;
@@ -52,7 +118,7 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     public static final int ENFORCE_CONSTRAINTS = 4;
     public static final int COMPOSITIONAL_MEASURE = 5;
 
-    public static final int DEFAULT_MEASURE_TYPE = ENFORCE_CONSTRAINTS;
+    public static final int DEFAULT_MEASURE_TYPE = COMPOSITIONAL_MEASURE;
 
     /** Returns true if the given measure version uses the compositional layout engine. */
     public static boolean isCompositionalMeasure(int measureVersion) {
@@ -147,6 +213,11 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     @Override
     public float minIntrinsicHeight(@NonNull RemoteContext context) {
         float height = computeModifierDefinedHeight(context, true);
+        if (LayoutManager.isCompositionalMeasure(context)
+                && mHeightModifier != null
+                && mHeightModifier.isExact()) {
+            return height;
+        }
         for (Component c : mChildrenComponents) {
             height = Math.max(c.minIntrinsicHeight(context), height);
         }
@@ -156,6 +227,11 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     @Override
     public float minIntrinsicWidth(@NonNull RemoteContext context) {
         float width = computeModifierDefinedWidth(context, true);
+        if (LayoutManager.isCompositionalMeasure(context)
+                && mWidthModifier != null
+                && mWidthModifier.isExact()) {
+            return width;
+        }
         for (Component c : mChildrenComponents) {
             width = Math.max(c.minIntrinsicWidth(context), width);
         }
@@ -216,16 +292,18 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     /** Updates component variables and applies operations based on measured dimensions. */
     public void updateComponentValues(
             @NonNull PaintContext context, float measuredWidth, float measuredHeight) {
-        Component prev = context.getContext().mLastComponent;
-        context.getContext().mLastComponent = this;
-        updateComponentValues(context.getContext(), measuredWidth, measuredHeight);
-        for (Operation operation : mList) {
+        RemoteContext remoteContext = context.getContext();
+        Component prev = remoteContext.mLastComponent;
+        remoteContext.mLastComponent = this;
+        updateComponentValues(remoteContext, measuredWidth, measuredHeight);
+        for (int i = 0; i < mList.size(); i++) {
+            Operation operation = mList.get(i);
             if (operation.isDirty() && operation instanceof VariableSupport) {
-                ((VariableSupport) operation).updateVariables(context.getContext());
-                operation.apply(context.getContext());
+                ((VariableSupport) operation).updateVariables(remoteContext);
+                operation.apply(remoteContext);
             }
         }
-        context.getContext().mLastComponent = prev;
+        remoteContext.mLastComponent = prev;
     }
 
     /**
@@ -268,6 +346,31 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
         if (Visibility.isGone(selfVisAfter) && Visibility.hasOverride(selfVisAfter)) {
             measure.get(this).setSelfHidden(true);
         }
+    }
+
+    /**
+     * Computes the inner intrinsic size of this layout manager along {@code horizontal ? width :
+     * height} given available cross-axis space {@code crossAvailable} for {@link
+     * #COMPOSITIONAL_MEASURE} {@code IntrinsicSize.Min}/{@code IntrinsicSize.Max}.
+     */
+    public float computeInnerIntrinsicCompositional(
+            @NonNull PaintContext context,
+            boolean horizontal,
+            boolean isMax,
+            float crossAvailable) {
+        float max = 0f;
+        for (int i = 0; i < mChildrenComponents.size(); i++) {
+            max =
+                    Math.max(
+                            max,
+                            CompositionalMeasurePolicy.computeIntrinsic(
+                                    mChildrenComponents.get(i),
+                                    context,
+                                    horizontal,
+                                    isMax,
+                                    crossAvailable));
+        }
+        return max;
     }
 
     /**
@@ -337,6 +440,8 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
                 && !this.mNeedsMeasure
                 && !hasDynamicComputes()
                 && !hasChildWithComputedLayout()
+                && (policy.allowLooseConstraintCache()
+                        || !mComponentModifiers.hasFillParentMaxModifier())
                 && (policy.allowCacheWithComputedLayout() || !hasComputedLayout())
                 && m.hasCachedConstraints(
                         minWidth,
@@ -350,6 +455,7 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
         policy.measure(this, context, minWidth, maxWidth, minHeight, maxHeight, measure);
 
         m.setCachedConstraints(minWidth, maxWidth, minHeight, maxHeight);
+        recordLastMeasureConstraints(minWidth, maxWidth, minHeight, maxHeight);
     }
 
     /** Returns whether the component has horizontal scrolling enabled. */
@@ -389,12 +495,32 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     /** basic layout of internal components */
     @Override
     public void layout(@NonNull RemoteContext context, @NonNull MeasurePass measure) {
+        boolean compositional = LayoutManager.isCompositionalMeasure(context);
+        boolean wasLayoutGone =
+                compositional && !mFirstLayout && Visibility.isGone(mLayoutVisibility);
         super.layout(context, measure);
         ComponentMeasure self = measure.get(this);
 
-        mComponentModifiers.layout(context, this, self.getW(), self.getH());
-        for (Component c : mChildrenComponents) {
-            c.layout(context, measure);
+        if (compositional && self.isGone()) {
+            // Do not lay out unmeasured descendants of a GONE/OVERRIDE_GONE container:
+            // measure.get(child) would fabricate unscaled/zero entries and corrupt mFirstLayout /
+            // mLayout*, causing hidden FitBox/Collapsible branches to animate out of (0, 0).
+            mComponentModifiers.layout(context, this, getWidth(), getHeight());
+            flushDirtyComponentDataSubtree(context);
+            this.mNeedsMeasure = false;
+            return;
+        }
+
+        if (compositional) {
+            mComponentModifiers.layout(context, this, getWidth(), getHeight());
+            if (wasLayoutGone) {
+                prepareChildrenForAncestorEnterFromGone();
+            }
+        } else {
+            mComponentModifiers.layout(context, this, self.getW(), self.getH());
+        }
+        for (int i = 0; i < mChildrenComponents.size(); i++) {
+            mChildrenComponents.get(i).layout(context, measure);
         }
         this.mNeedsMeasure = false;
     }

@@ -146,6 +146,9 @@ public interface RemoteStateCacheKey {
      * evaluations within the same frame—for example, expressions calling [rand] or [randRange],
      * stateful animations, or unkeyed `RemoteFloat { ... }` lambdas.
      *
+     * Implementations must ensure that any two equal [RemoteStateCacheKey] instances (`a == b`)
+     * return the same result for [isDeterministic] given the same [requireFiniteFloats] argument.
+     *
      * @param requireFiniteFloats when `true`, also rejects expressions that contain or may produce
      *   non-finite [Float] values (`Infinity` or `NaN`, such as `x / 0f` or `ln(x)`)
      * @return `true` if the expression is deterministic (and finite when requested)
@@ -1230,19 +1233,6 @@ public enum class RemoteValueKind {
 @get:RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public val RemoteValue<*>.valueKind: RemoteValueKind
     get() = (this as? RemoteValueAccess)?.valueKind ?: RemoteValueKind.OTHER
-
-/**
- * Creates an ID-backed [RemoteValue] matching this value's concrete domain for wire [id].
- *
- * Useful when synthesizing formal parameters for patterns or expression templates whose type must
- * mirror an existing template value.
- *
- * @param id raw document variable or resource ID
- * @return ID-backed [RemoteValue] of the same domain, or `null` if this type cannot be bound by ID
- */
-@RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
-public fun RemoteValue<*>.createForIdOrNull(id: Int): RemoteValue<*>? =
-    (this as? RemoteValueAccess)?.createForIdOrNull(id)
 
 /**
  * Adapts [candidate] to match this value's concrete [RemoteValue] type, or returns `this`.

@@ -679,16 +679,28 @@ class RemoteIntTest {
     }
 
     @Test
-    fun peepholeOptimization_negative() {
-        val expr = (time * 10) + 2
-        creationState.getId(expr)
+    fun peepholeOptimization_madLoweringAndNonFoldable() {
+        val madExpr = (time * 10) + 2
+        creationState.getId(madExpr)
 
-        val ops = getOperationsStrings()
-        assertThat(ops)
+        val madOps = getOperationsStrings()
+        assertThat(madOps)
             .containsExactly(
                 "VariableName[43] = \"USER:time\" type=4",
                 "IntegerConstant[43] = 100",
-                "IntegerExpression[44] = ([43] 10 * 2 +)",
+                "IntegerExpression[44] = ([43] 10 2 mad)",
+            )
+            .inOrder()
+
+        creationState = testCreationState()
+        val nonFoldable = (time + 10) * 2
+        creationState.getId(nonFoldable)
+        val nonFoldableOps = getOperationsStrings()
+        assertThat(nonFoldableOps)
+            .containsExactly(
+                "VariableName[43] = \"USER:time\" type=4",
+                "IntegerConstant[43] = 100",
+                "IntegerExpression[44] = ([43] 10 + 2 *)",
             )
             .inOrder()
     }
@@ -1314,11 +1326,12 @@ class RemoteIntTest {
         val a = (time + 123) * 456
         val b = a + 789
 
-        // 'b' should inline 'a' instead
+        // 'b' should inline 'a' and fuse `(a) + 789` into MAD instead of referencing 'a'
         val bArray = b.arrayForCreationState(creationState)
 
-        // Expected bArray: [TIME, 123, ADD, 456, MUL, 789, ADD] -> size 7
-        assertThat(bArray.size).isEqualTo(7)
+        // Expected bArray: [TIME, 123, ADD, 456, 789, MAD] -> size 6
+        assertThat(bArray.size).isEqualTo(6)
+        assertThat(bArray[5]).isEqualTo(OP_MAD)
     }
 
     @Test
@@ -1355,8 +1368,9 @@ class RemoteIntTest {
     @Test
     fun toString_arithmetic() {
         val x = createNamedRemoteInt("x", 0)
-        val expr = -x * 3 + 2
-        assertThat(expr.toString()).isEqualTo("-user:x * 3 + 2")
+        val y = createNamedRemoteInt("y", 0)
+        val expr = -x * y + 2
+        assertThat(expr.toString()).isEqualTo("-user:x * user:y + 2")
     }
 
     @Test
@@ -1380,8 +1394,8 @@ class RemoteIntTest {
     @Test
     fun toString_bitwiseAnd() {
         val i = createNamedRemoteInt("i", 10)
-        val expr = i and RemoteInt(0)
-        assertThat(expr.toString()).isEqualTo("user:i and 0")
+        val expr = i and RemoteInt(0xFF)
+        assertThat(expr.toString()).isEqualTo("user:i and 255")
     }
 
     @Test

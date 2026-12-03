@@ -102,11 +102,6 @@ getGradle().beforeProject { project ->
     init.chooseBuildDirectory(
             new File("${buildscript.sourceFile.parent}/../.."), rootProject.name, project
     )
-
-    // Put .kotlin in the out directory, https://youtrack.jetbrains.com/issue/KT-58223
-    def kotlinDir = new File(project.ext.outDir, ".kotlin").absolutePath
-    project.extensions.extraProperties.set("kotlin.project.persistent.dir", kotlinDir)
-    project.extensions.extraProperties.set("kotlin.user.home", kotlinDir)
 }
 
 apply(plugin: "com.gradle.develocity")
@@ -920,6 +915,7 @@ includeProject(":fragment:integration-tests:testapp", [BuildType.MAIN, BuildType
 includeProject(":glance:adaptive:adaptive-appwidget", [BuildType.GLANCE])
 includeProject(":glance:adaptive:adaptive-core", [BuildType.GLANCE])
 includeProject(":glance:adaptive:adaptive-samples", [BuildType.GLANCE])
+includeProject(":glance:adaptive:adaptive-tooling-preview", [BuildType.GLANCE])
 includeProject(":glance:adaptive:adaptive-wear", [BuildType.GLANCE])
 includeProject(":glance:glance", [BuildType.GLANCE])
 includeProject(":glance:glance-appwidget", [BuildType.GLANCE])

@@ -115,7 +115,7 @@ class BackupRestoreControllerImplTest {
     /** The runner reads these keys itself, so an action argument must not set them. */
     @Test
     fun runOnDeviceRejectsArgumentsWithTheKeysOfTheRunner() {
-        for (key in listOf("actionClass", "debug", "argsFile", "redirect_dir")) {
+        for (key in listOf("actionClass", "debug", "argsFile", "runToken", "redirect_dir")) {
             val e =
                 assertFailsWith<IllegalArgumentException> {
                     runBlocking {
@@ -151,10 +151,13 @@ class BackupRestoreControllerImplTest {
         assertEquals(384, device.pushedModes.getValue(argsFile).modeBits)
         assertEquals(
             "am instrument -w -e actionClass 'com.example.MyAction' -e argsFile '$argsFile' " +
-                "$PACKAGE.test/$RUNNER",
+                "-e runToken '${runTokenOf(instrumentCommand())}' $PACKAGE.test/$RUNNER",
             instrumentCommand(),
         )
-        assertEquals("rm -f -- '$argsFile'", device.commands.last())
+        assertEquals(
+            listOf("rm -f -- '$argsFile'", "rm -f -- '$RUN_TOKEN_FILE'"),
+            device.commands.takeLast(2),
+        )
     }
 
     @Test
@@ -182,6 +185,211 @@ class BackupRestoreControllerImplTest {
         assertEquals(BackupActionResult.Failure("Timed out after 200ms"), result)
         val argsFile = device.pushedPaths.single()
         assertTrue(device.commands.contains("rm -f -- '$argsFile'"), "${device.commands}")
+    }
+
+    /**
+     * The runner executes an action only while the run token file of the app holds the token of its
+     * run, so the host keeps the token there for as long as it waits for the action.
+     */
+    @Test
+    fun runOnDeviceKeepsTheRunTokenOnTheDeviceWhileItWaitsForTheAction() = runBlocking {
+        device.onShell { command ->
+            if (command.startsWith("am instrument")) shellOutput(runnerStdout("{}")) else null
+        }
+
+        controller.runOnDevice("com.example.MyAction", mapOf("key" to "value"))
+
+        val runToken = runTokenOf(instrumentCommand())
+        assertEquals(
+            listOf(
+                "pm list instrumentation $PACKAGE",
+                "umask 077; rm -f -- '$RUN_TOKEN_FILE' && " +
+                    "printf '%s\\n' '$runToken' > '$RUN_TOKEN_FILE'",
+                "am instrument -w -e actionClass 'com.example.MyAction' -e key 'value' " +
+                    "-e runToken '$runToken' $PACKAGE.test/$RUNNER",
+                "rm -f -- '$RUN_TOKEN_FILE'",
+            ),
+            device.commands,
+        )
+    }
+
+    @Test
+    fun runOnDeviceGivesEachCallARunTokenOfItsOwn() = runBlocking {
+        device.onShell { shellOutput(runnerStdout("{}")) }
+
+        controller.runOnDevice("com.example.MyAction")
+        controller.runOnDevice("com.example.MyAction")
+
+        assertEquals(2, instrumentCommands().map(::runTokenOf).distinct().size)
+    }
+
+    /** With the token gone, an action that the device starts late does not run. */
+    @Test
+    fun runOnDeviceRemovesTheRunTokenWhenTheActionTimesOut() = runBlocking {
+        device.hangOn { it.startsWith("am instrument") }
+
+        val result = controller.runOnDevice("com.example.MyAction", timeout = SHORT_TIMEOUT)
+
+        assertEquals(BackupActionResult.Failure("Timed out after 200ms"), result)
+        assertTrue(instrumentCommand() !in device.runningCommands, "${device.runningCommands}")
+        assertEquals(
+            listOf("rm -f -- '$RUN_TOKEN_FILE'", "am force-stop $PACKAGE"),
+            device.commands.takeLast(2),
+        )
+    }
+
+    @Test
+    fun runOnDeviceRemovesTheRunTokenWhenTheCallIsCancelled() = runBlocking {
+        device.hangOn { it.startsWith("am instrument") }
+
+        val call = launch { controller.runOnDevice("com.example.MyAction") }
+        withTimeout(10.seconds) {
+            while (device.commands.none { it.startsWith("am instrument") }) delay(10)
+        }
+        call.cancelAndJoin()
+
+        assertEquals("rm -f -- '$RUN_TOKEN_FILE'", device.commands.last())
+    }
+
+    @Test
+    fun runOnDeviceRemovesTheRunTokenWhenTheDeviceFailsTheAction() {
+        device.onShell { command ->
+            if (command.startsWith("am instrument")) throw IOException("device offline") else null
+        }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking { controller.runOnDevice("com.example.MyAction") }
+            }
+
+        assertEquals("device offline", e.message)
+        assertEquals("rm -f -- '$RUN_TOKEN_FILE'", device.commands.last())
+    }
+
+    /** Without its token on the device, the runner would refuse the action. */
+    @Test
+    fun runOnDeviceFailsWithoutRunningTheActionWhenTheRunTokenCannotBeWritten() {
+        device.onShell { command ->
+            if (command.startsWith("umask ")) {
+                shellOutput(
+                    stderr = "sh: can't create $RUN_TOKEN_FILE: No space left\n",
+                    exitCode = 1,
+                )
+            } else {
+                null
+            }
+        }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking { controller.runOnDevice("com.example.MyAction") }
+            }
+
+        assertEquals(
+            "Failed to write $RUN_TOKEN_FILE (exit code 1): sh: can't create $RUN_TOKEN_FILE: " +
+                "No space left",
+            e.message,
+        )
+        assertTrue(instrumentCommands().isEmpty(), "${device.commands}")
+    }
+
+    /** The device reports a process that was gone before any code of the action ran in it. */
+    @Test
+    fun runOnDeviceRunsTheActionAgainWhenItsProcessNeverAttached() = runBlocking {
+        var runs = 0
+        device.onShell { command ->
+            when {
+                !command.startsWith("am instrument") -> null
+                ++runs == 1 -> shellOutput(neverAttachedOutput())
+                else -> shellOutput(runnerStdout("""{"user_id":"123"}"""))
+            }
+        }
+
+        val result = controller.runOnDevice("com.example.MyAction", mapOf("user_id" to "123"))
+
+        assertEquals(BackupActionResult.Success(mapOf("user_id" to "123")), result)
+        val runToken = runTokenOf(instrumentCommands().first())
+        val instrument =
+            "am instrument -w -e actionClass 'com.example.MyAction' -e user_id '123' " +
+                "-e runToken '$runToken' $PACKAGE.test/$RUNNER"
+        assertEquals(
+            listOf(
+                "pm list instrumentation $PACKAGE",
+                "umask 077; rm -f -- '$RUN_TOKEN_FILE' && " +
+                    "printf '%s\\n' '$runToken' > '$RUN_TOKEN_FILE'",
+                instrument,
+                instrument,
+                "rm -f -- '$RUN_TOKEN_FILE'",
+            ),
+            device.commands,
+        )
+    }
+
+    @Test
+    fun runOnDeviceRunsAnActionWhoseProcessNeverAttachedAgainOnlyOnce() = runBlocking {
+        device.onShell { command ->
+            if (command.startsWith("am instrument")) shellOutput(neverAttachedOutput()) else null
+        }
+
+        val result = controller.runOnDevice("com.example.MyAction")
+
+        assertEquals(
+            BackupActionResult.Failure(
+                "No execution result was received from device. Raw stdout:\n" +
+                    neverAttachedOutput()
+            ),
+            result,
+        )
+        assertEquals(2, instrumentCommands().size)
+    }
+
+    /** The action can have run, in part or in whole, in a process that crashed. */
+    @Test
+    fun runOnDeviceDoesNotRunTheActionAgainWhenItsProcessCrashed() = runBlocking {
+        device.onShell { command ->
+            if (command.startsWith("am instrument")) shellOutput(processCrashedOutput()) else null
+        }
+
+        val result = controller.runOnDevice("com.example.MyAction")
+
+        assertEquals(
+            BackupActionResult.Failure(
+                "No execution result was received from device. Raw stdout:\n" +
+                    processCrashedOutput()
+            ),
+            result,
+        )
+        assertEquals(1, instrumentCommands().size)
+    }
+
+    /**
+     * A runner that can't read the run token, and so can't end its run either, answers at once with
+     * a status. The device reports its process as crashed, not as one that never attached.
+     */
+    @Test
+    fun runOnDeviceReturnsTheFailureOfARunnerThatCouldNotEndItsRun() = runBlocking {
+        val refusal = "Did not run com.example.MyAction: the run token can't be read"
+        device.onShell { command ->
+            if (command.startsWith("am instrument")) {
+                shellOutput(
+                    unfinishedRunOutput(
+                        buildJsonObject {
+                            put("isSuccess", false)
+                            put("errorMessage", refusal)
+                            put("stackTrace", "")
+                        }
+                            .toString()
+                    )
+                )
+            } else {
+                null
+            }
+        }
+
+        val result = controller.runOnDevice("com.example.MyAction")
+
+        assertEquals(BackupActionResult.Failure(refusal, ""), result)
+        assertEquals(1, instrumentCommands().size)
     }
 
     /** The runner sends a result too large for one Binder transaction in parts. */
@@ -414,27 +622,113 @@ class BackupRestoreControllerImplTest {
     }
 
     /**
-     * Without a runner, the default one is run, so that `am instrument` reports it missing. Every
-     * action looks the runner up, so it runs the one installed at that time.
+     * Without an installed runner, the default one is run so `am instrument` reports it missing,
+     * and it is not cached so a runner installed later is picked up on the next call.
      */
     @Test
-    fun runOnDeviceLooksUpTheRunnerForEveryAction() = runBlocking {
+    fun runOnDeviceDoesNotCacheDefaultFallbackWhenNoRunnerIsInstalled() = runBlocking {
         onDeviceWithInstrumentations()
         controller.runOnDevice("com.example.MyAction")
         onDeviceWithInstrumentations("com.example.tests/$RUNNER")
         controller.runOnDevice("com.example.MyAction")
-        onDeviceWithInstrumentations("com.example.other/$RUNNER")
-        controller.runOnDevice("com.example.MyAction")
 
         assertEquals(
-            listOf(
-                "$PACKAGE.test/$RUNNER",
-                "com.example.tests/$RUNNER",
-                "com.example.other/$RUNNER",
-            ),
+            listOf("$PACKAGE.test/$RUNNER", "com.example.tests/$RUNNER"),
             device.commands
                 .filter { it.startsWith("am instrument") }
                 .map { it.substringAfterLast(' ') },
+        )
+        assertEquals(2, device.commands.count { it == "pm list instrumentation $PACKAGE" })
+    }
+
+    @Test
+    fun runOnDeviceCachesTheResolvedRunnerAcrossCalls() = runBlocking {
+        onDeviceWithInstrumentations("com.example.tests/$RUNNER")
+
+        controller.runOnDevice("com.example.ActionOne")
+        controller.runOnDevice("com.example.ActionTwo")
+
+        assertEquals(1, device.commands.count { it == "pm list instrumentation $PACKAGE" })
+        assertEquals(
+            listOf("com.example.tests/$RUNNER", "com.example.tests/$RUNNER"),
+            instrumentCommands().map { it.substringAfterLast(' ') },
+        )
+    }
+
+    @Test
+    fun packageMutationsInvalidateTheCachedRunner() = runBlocking {
+        val apk = tempFolder.newFile("app-debug.apk").toPath()
+        val controllerWithApk = controllerOnApi(34, testedApks = listOf(apk))
+        var activeRunner = "com.example.first/$RUNNER"
+        device.onShell { command ->
+            when {
+                command == "pm list instrumentation $PACKAGE" ->
+                    shellOutput("instrumentation:$activeRunner (target=$PACKAGE)\n")
+                command.startsWith("am instrument") -> shellOutput(runnerStdout("{}"))
+                command == "pm path $PACKAGE" -> shellOutput("package:/data/app/a/base.apk\n")
+                command.startsWith("pm install ") || command.startsWith("pm uninstall ") ->
+                    shellOutput("Success\n")
+                else -> null
+            }
+        }
+
+        controllerWithApk.runOnDevice("com.example.A")
+        activeRunner = "com.example.afterInstall/$RUNNER"
+        controllerWithApk.installApk(apk)
+        controllerWithApk.runOnDevice("com.example.A")
+
+        activeRunner = "com.example.afterUninstall/$RUNNER"
+        controllerWithApk.uninstallApp()
+        controllerWithApk.runOnDevice("com.example.A")
+
+        activeRunner = "com.example.afterReinstall/$RUNNER"
+        controllerWithApk.reinstallApp()
+        controllerWithApk.runOnDevice("com.example.A")
+
+        assertEquals(4, device.commands.count { it == "pm list instrumentation $PACKAGE" })
+        assertEquals(
+            listOf(
+                "com.example.first/$RUNNER",
+                "com.example.afterInstall/$RUNNER",
+                "com.example.afterUninstall/$RUNNER",
+                "com.example.afterReinstall/$RUNNER",
+            ),
+            instrumentCommands().map { it.substringAfterLast(' ') },
+        )
+    }
+
+    @Test
+    fun runOnDeviceRefreshesAndRetriesOnceWhenCachedRunnerIsMissing() = runBlocking {
+        var activeRunner = "com.example.old/$RUNNER"
+        device.onShell { command ->
+            when {
+                command == "pm list instrumentation $PACKAGE" ->
+                    shellOutput("instrumentation:$activeRunner (target=$PACKAGE)\n")
+                command.startsWith("am instrument") &&
+                    command.endsWith(" com.example.old/$RUNNER") &&
+                    activeRunner != "com.example.old/$RUNNER" ->
+                    shellOutput(
+                        "INSTRUMENTATION_STATUS: Error=Unable to find instrumentation info for: " +
+                            "ComponentInfo{com.example.old/$RUNNER}\n" +
+                            "INSTRUMENTATION_STATUS_CODE: -1\n"
+                    )
+                command.startsWith("am instrument") -> shellOutput(runnerStdout("""{"ok":"1"}"""))
+                else -> null
+            }
+        }
+
+        assertEquals(
+            BackupActionResult.Success(mapOf("ok" to "1")),
+            controller.runOnDevice("com.example.A"),
+        )
+        activeRunner = "com.example.new/$RUNNER"
+        val refreshedResult = controller.runOnDevice("com.example.A")
+
+        assertEquals(BackupActionResult.Success(mapOf("ok" to "1")), refreshedResult)
+        assertEquals(2, device.commands.count { it == "pm list instrumentation $PACKAGE" })
+        assertEquals(
+            listOf("com.example.old/$RUNNER", "com.example.old/$RUNNER", "com.example.new/$RUNNER"),
+            instrumentCommands().map { it.substringAfterLast(' ') },
         )
     }
 
@@ -476,7 +770,7 @@ class BackupRestoreControllerImplTest {
             ),
             controller.runOnDevice("com.example.MyAction", emptyMap()),
         )
-        assertTrue(device.commands.none { it.startsWith("rm ") }, "${device.commands}")
+        assertTrue("rm -f -- '/tmp/p.json'" !in device.commands, "${device.commands}")
     }
 
     @Test
@@ -598,6 +892,8 @@ class BackupRestoreControllerImplTest {
         assertEquals(
             listOf(
                 "am force-stop $PACKAGE",
+                "am stack list",
+                "am force-stop $PACKAGE",
                 "pm clear $PACKAGE",
                 "pm path $PACKAGE",
                 "pm uninstall $PACKAGE",
@@ -640,6 +936,20 @@ class BackupRestoreControllerImplTest {
         assertEquals(controller, controller.uninstallAppAsync().get())
     }
 
+    @Test
+    fun asyncMethodsPropagateRepeatedFailuresOnTheSameDevice() {
+        device.onShell { command ->
+            if (command.startsWith("pm clear")) shellOutput(stderr = "Failed\n", exitCode = 1)
+            else null
+        }
+
+        val first = assertFailsWith<ExecutionException> { controller.clearAppDataAsync().get() }
+        val second = assertFailsWith<ExecutionException> { controller.clearAppDataAsync().get() }
+
+        assertIs<IOException>(first.cause)
+        assertIs<IOException>(second.cause)
+    }
+
     /** Other controllers can run on the same session, so closing one must leave it open. */
     @Test
     fun closeLeavesTheAdbSessionOpen() {
@@ -654,8 +964,49 @@ class BackupRestoreControllerImplTest {
 
         val archive = controller.performBackup(BackupTransportMode.LOCAL, tempFolder.root.toPath())
 
-        assertEquals(tempFolder.root.toPath().resolve("backup_local_device.zip"), archive)
+        assertEquals(tempFolder.root.toPath(), archive.parent)
+        assertTrue(
+            Regex("""backup_local_[0-9a-f-]+\.zip""").matches(archive.fileName.toString()),
+            archive.fileName.toString(),
+        )
         assertTrue(archive.toFile().isFile)
+    }
+
+    @Test
+    fun performBackupGivesUniqueNamesToRepeatedBackupsInTheSameDirectory() = runBlocking {
+        onHealthyDevice()
+        var backupIndex = 0
+        onServiceBackup = { path ->
+            writeServiceArchive(path, appBackup = "payload-${++backupIndex}".toByteArray())
+        }
+        val dir = outputDir()
+
+        val localFirst = controller.performBackup(LOCAL, dir)
+        val localSecond = controller.performBackup(LOCAL, dir)
+        val cloudFirst = controller.performBackup(CLOUD, dir)
+        val cloudSecond = controller.performBackup(CLOUD, dir)
+
+        assertEquals(4, setOf(localFirst, localSecond, cloudFirst, cloudSecond).size)
+        assertTrue(localFirst.toFile().isFile)
+        assertTrue(localSecond.toFile().isFile)
+        assertTrue(cloudFirst.toFile().isFile)
+        assertTrue(cloudSecond.toFile().isFile)
+        ZipFile(cloudFirst.toFile()).use { zip ->
+            assertEquals(
+                "payload-1",
+                zip.getInputStream(zip.getEntry(BackupService.APP_DATA_FILE))
+                    .readBytes()
+                    .decodeToString(),
+            )
+        }
+        ZipFile(cloudSecond.toFile()).use { zip ->
+            assertEquals(
+                "payload-2",
+                zip.getInputStream(zip.getEntry(BackupService.APP_DATA_FILE))
+                    .readBytes()
+                    .decodeToString(),
+            )
+        }
     }
 
     @Test
@@ -664,7 +1015,10 @@ class BackupRestoreControllerImplTest {
 
         controller.performRestore(localArchive())
 
-        assertEquals(listOf("dumpsys backup", "bmgr restore 1 $PACKAGE"), device.commands)
+        assertEquals(
+            listOf("date +%s", "dumpsys backup", "bmgr list transports", "bmgr restore 1 $PACKAGE"),
+            device.commands,
+        )
     }
 
     @Test
@@ -713,14 +1067,24 @@ class BackupRestoreControllerImplTest {
             }
 
         assertSame(failure, e.rootCause())
-        assertTrue(device.commands.none { it.startsWith("bmgr") }, "${device.commands}")
+        assertTrue(
+            device.commands.none {
+                it.startsWith("bmgr restore") || it.startsWith("bmgr transport")
+            },
+            "${device.commands}",
+        )
     }
 
     @Test
     fun performBackupReturnsTheArchiveOfACloudBackup() = runBlocking {
         val archive = controller.performBackup(BackupTransportMode.CLOUD_ENCRYPTED, outputDir())
 
-        assertEquals(outputDir().resolve("backup_cloud_encrypted_device.zip"), archive)
+        assertEquals(outputDir(), archive.parent)
+        assertTrue(
+            Regex("""backup_cloud_encrypted_[0-9a-f-]+\.zip""")
+                .matches(archive.fileName.toString()),
+            archive.fileName.toString(),
+        )
         assertTrue(archive.toFile().isFile)
     }
 
@@ -731,7 +1095,16 @@ class BackupRestoreControllerImplTest {
 
         controller.performBackup(BackupTransportMode.CLOUD_ENCRYPTED, outputDir())
 
-        assertEquals(listOf("dumpsys package $PACKAGE"), device.commands)
+        assertEquals(
+            listOf(
+                "dumpsys package $PACKAGE",
+                "bmgr enabled",
+                "bmgr list transports",
+                "settings get secure backup_enable_testing_flows",
+                "settings get secure backup_testing_flows_type",
+            ),
+            device.commands,
+        )
     }
 
     /** A backup with neither app data nor authentication data has nothing to restore. */
@@ -751,7 +1124,7 @@ class BackupRestoreControllerImplTest {
                 "allow backups (android:allowBackup=\"false\")",
             e.message,
         )
-        assertFalse(outputDir().resolve("backup_cloud_encrypted_device.zip").toFile().exists())
+        assertTrue(outputDir().toFile().list().isNullOrEmpty())
     }
 
     @Test
@@ -776,7 +1149,7 @@ class BackupRestoreControllerImplTest {
             }
         }
 
-        assertFalse(outputDir().resolve("backup_device_to_device_device.zip").toFile().exists())
+        assertTrue(outputDir().toFile().list().isNullOrEmpty())
     }
 
     @Test
@@ -842,11 +1215,85 @@ class BackupRestoreControllerImplTest {
                 }
             }
 
-        assertEquals(
-            "Failed to remove authentication data from backup_cloud_unencrypted_device.zip",
+        assertTrue(
+            Regex(
+                    """Failed to remove authentication data from backup_cloud_unencrypted_[0-9a-f-]+\.zip"""
+                )
+                .matches(e.message.orEmpty()),
             e.message,
         )
-        assertFalse(outputDir().resolve("backup_cloud_unencrypted_device.zip").toFile().exists())
+        assertTrue(outputDir().toFile().list().isNullOrEmpty())
+    }
+
+    @Test
+    fun performBackupLogsAndPublishesRestoreCredentialBytesAndCloudCaveat() = runBlocking {
+        val keyBytes = ByteArray(162) { 7 }
+
+        // 1. DEVICE_TO_DEVICE with a restore credential logs byte size without the cloud caveat.
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = keyBytes) }
+        val d2dLogs = infoLogsOf {
+            runBlocking {
+                controller.performBackup(BackupTransportMode.DEVICE_TO_DEVICE, outputDir())
+            }
+        }
+        assertEquals("162", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_BYTES])
+        assertTrue(
+            d2dLogs.any { it.contains("holds a restore credential (auth_backup, 162 bytes)") },
+            "$d2dLogs",
+        )
+        assertTrue(
+            d2dLogs.none { it.contains("cloud testing flows restore local-only keys too") },
+            "$d2dLogs",
+        )
+
+        // 2. CLOUD_ENCRYPTED with a restore credential logs both byte size and the cloud caveat.
+        val cloudEncLogs = infoLogsOf {
+            runBlocking {
+                controller.performBackup(BackupTransportMode.CLOUD_ENCRYPTED, outputDir())
+            }
+        }
+        assertEquals("162", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_BYTES])
+        assertTrue(
+            cloudEncLogs.any { it.contains("holds a restore credential (auth_backup, 162 bytes)") },
+            "$cloudEncLogs",
+        )
+        assertTrue(
+            cloudEncLogs.any { it.contains("cloud testing flows restore local-only keys too") },
+            "$cloudEncLogs",
+        )
+
+        // 3. CLOUD_UNENCRYPTED strips auth_backup, reports 0 bytes, and logs clearly without
+        // caveat.
+        val cloudUnencLogs = infoLogsOf {
+            runBlocking {
+                controller.performBackup(BackupTransportMode.CLOUD_UNENCRYPTED, outputDir())
+            }
+        }
+        assertEquals("0", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_BYTES])
+        assertTrue(
+            cloudUnencLogs.any {
+                it.contains("Removed restore credential (auth_backup)") &&
+                    it.contains("holds no restore credential")
+            },
+            "$cloudUnencLogs",
+        )
+        assertTrue(
+            cloudUnencLogs.none { it.contains("cloud testing flows restore local-only keys too") },
+            "$cloudUnencLogs",
+        )
+
+        // 4. Archive with no auth_backup reports 0 bytes and logs no restore credential.
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = null) }
+        val emptyKeyLogs = infoLogsOf {
+            runBlocking {
+                controller.performBackup(BackupTransportMode.DEVICE_TO_DEVICE, outputDir())
+            }
+        }
+        assertEquals("0", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_BYTES])
+        assertTrue(
+            emptyKeyLogs.any { it.contains("holds no restore credential.") },
+            "$emptyKeyLogs",
+        )
     }
 
     @Test
@@ -928,6 +1375,10 @@ class BackupRestoreControllerImplTest {
             listOf(
                 "input keyevent KEYCODE_HOME",
                 "date +%s",
+                "bmgr enabled",
+                "bmgr list transports",
+                "settings get secure backup_enable_testing_flows",
+                "settings get secure backup_testing_flows_type",
                 "restore",
                 "logcat -d -t 1700000000.000",
             ),
@@ -1027,6 +1478,232 @@ class BackupRestoreControllerImplTest {
         val e = assertFailsWith<IOException> { runBlocking { controller.performRestore(archive) } }
 
         assertTrue(e.message.orEmpty().contains("INELIGIBLE_FIRST_PARTY"), e.message)
+        assertTrue(
+            e.message.orEmpty().contains("Restore Credential Key present for package: $PACKAGE"),
+            e.message,
+        )
+        assertTrue(
+            e.message.orEmpty().contains("Written 4 out of 4 bytes to Blockstore."),
+            e.message,
+        )
+    }
+
+    @Test
+    fun performRestoreThrowsWhenAndroidSkipsALocalRestoreForVersionDowngrade() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666   686  1708 I BackupManagerService: " +
+                            "Package $PACKAGE: Source version 14 > installed version 13\n"
+                    )
+                else -> null
+            }
+        }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking { controller.performRestore(localArchive()) }
+            }
+
+        assertTrue(
+            e.message.orEmpty().contains("source version 14 > installed version 13"),
+            e.message,
+        )
+        assertTrue(
+            e.message.orEmpty().contains("android:restoreAnyVersion=\"true\""),
+            e.message,
+        )
+        assertEquals("logcat -d -t 1700000000.000", device.commands.last())
+    }
+
+    @Test
+    fun performRestoreThrowsWhenAndroidSkipsRestoreForSignatureMismatchOrMissingMetadata() {
+        val cases =
+            listOf(
+                "Signature mismatch restoring $PACKAGE" to "signing certificate",
+                "No metadata for $PACKAGE" to "package metadata (@pm@) is missing",
+            )
+        for ((logLine, expectedPhrase) in cases) {
+            onHealthyDevice { command ->
+                when {
+                    command == "date +%s" -> shellOutput("1700000000\n")
+                    command.startsWith("logcat") ->
+                        shellOutput(
+                            "10-14 07:21:50.666   686  1708 W BackupManagerService: $logLine\n"
+                        )
+                    else -> null
+                }
+            }
+
+            val localError =
+                assertFailsWith<IOException> {
+                    runBlocking { controller.performRestore(localArchive()) }
+                }
+            assertTrue(localError.message.orEmpty().contains(expectedPhrase), localError.message)
+
+            val cloudArchive = tempFolder.newFile().toPath()
+            writeServiceArchive(cloudArchive, appBackup = byteArrayOf(1, 2))
+            val cloudError =
+                assertFailsWith<IOException> {
+                    runBlocking { controller.performRestore(cloudArchive) }
+                }
+            assertTrue(cloudError.message.orEmpty().contains(expectedPhrase), cloudError.message)
+        }
+    }
+
+    @Test
+    fun performRestoreReportsMissingPmMetadataEvenWhenLocalBmgrFailsWithTransportError() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command == "bmgr restore 1 $PACKAGE" ->
+                    shellOutput(
+                        "Scheduling restore: Local disk image\n" +
+                            "restoreStarting: 1 packages\n" +
+                            "restoreFinished: -1000\n" +
+                            "done\n"
+                    )
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666   686  1708 E BackupManagerService: " +
+                            "PM agent has no metadata, so not restoring\n"
+                    )
+                else -> null
+            }
+        }
+
+        val e =
+            assertFailsWith<BackupRestoreException> {
+                runBlocking { controller.performRestore(localArchive()) }
+            }
+
+        assertEquals(BackupErrorCode.RESTORE_FAILED, e.errorCode)
+        assertTrue(e.message.orEmpty().contains("package metadata (@pm@) is missing"), e.message)
+    }
+
+    @Test
+    fun performRestorePreservesBmgrInitFailedWithoutMaskingFromStaleLogcat() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command == "dumpsys backup" ->
+                    shellOutput(backupDump(enabled = true, GMS_TRANSPORT))
+                command == "bmgr transport '$LOCAL_TRANSPORT'" ->
+                    shellOutput("Error: transport not found\n", exitCode = 1)
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666   686  1708 W BackupManagerService: " +
+                            "Package $PACKAGE: Source version 20 > installed version 10\n"
+                    )
+                else -> null
+            }
+        }
+
+        val e =
+            assertFailsWith<BackupRestoreException> {
+                runBlocking { controller.performRestore(localArchive()) }
+            }
+
+        assertEquals(BackupErrorCode.BMGR_INIT_FAILED, e.errorCode)
+        assertTrue(e.message.orEmpty().contains("Failed to select backup transport"), e.message)
+        assertFalse(e.message.orEmpty().contains("Source version"), e.message)
+        assertTrue(device.commands.none { it.startsWith("logcat") }, "${device.commands}")
+    }
+
+    @Test
+    fun performRestoreLogsAndPublishesRestoreCredentialRestoredFlag() = runBlocking {
+        val withKey = tempFolder.newFile().toPath()
+        writeServiceArchive(withKey, authBackup = ByteArray(162) { 1 })
+        val withoutKey = tempFolder.newFile().toPath()
+        writeServiceArchive(withoutKey, authBackup = null)
+
+        // 1. Key in archive and written to Blockstore -> true.
+        device.onShell { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") -> shellOutput(RESTORED_KEY_LOG)
+                else -> null
+            }
+        }
+        val restoredLogs = infoLogsOf { runBlocking { controller.performRestore(withKey) } }
+        assertEquals("true", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_RESTORED])
+        assertTrue(
+            restoredLogs.any { it.contains("restored a restore credential (auth_backup)") },
+            "$restoredLogs",
+        )
+
+        // 2. Key in archive but Blockstore write failed -> false.
+        device.onShell { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666 18335 18694 I Backup  : [TestingFlowsUtils] " +
+                            "Restore Credential Key present for package: $PACKAGE\n" +
+                            "10-14 07:21:50.700 18335 18694 E Backup  : [TestingFlowsUtils] " +
+                            "Failed to set restore credential key in Blockstore.\n"
+                    )
+                else -> null
+            }
+        }
+        val failedKeyLogs = infoLogsOf { runBlocking { controller.performRestore(withKey) } }
+        assertEquals("false", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_RESTORED])
+        assertTrue(
+            failedKeyLogs.any { it.contains("did not restore the restore credential") },
+            "$failedKeyLogs",
+        )
+
+        // 3. Archive has no key -> false.
+        device.onShell { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") -> shellOutput("")
+                else -> null
+            }
+        }
+        val noKeyLogs = infoLogsOf { runBlocking { controller.performRestore(withoutKey) } }
+        assertEquals("false", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_RESTORED])
+        assertTrue(
+            noKeyLogs.any { it.contains("No restore credential was restored") },
+            "$noKeyLogs",
+        )
+    }
+
+    @Test
+    fun performRestoreIncludesPlayServicesRestoreCredentialLogsWhenRestoreServiceFails() {
+        val failure = BackupException(ErrorCode.UNEXPECTED_ERROR, "Restore failed")
+        restoreServiceResult = BackupResult.Error(ErrorCode.UNEXPECTED_ERROR, failure)
+        device.onShell { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666 18335 18694 E Backup  : [TestingFlowsUtils] " +
+                            "Failed to set restore credential key in Blockstore.\n"
+                    )
+                else -> null
+            }
+        }
+        val archive = tempFolder.newFile().toPath()
+        writeServiceArchive(archive, authBackup = byteArrayOf(1, 2, 3))
+
+        val e =
+            assertFailsWith<BackupRestoreException> {
+                runBlocking { controller.performRestore(archive) }
+            }
+
+        assertEquals(BackupErrorCode.RESTORE_FAILED, e.errorCode)
+        assertSame(failure, e.rootCause())
+        assertTrue(
+            e.message.orEmpty().contains("Google Play services restore credential logs:"),
+            e.message,
+        )
+        assertTrue(
+            e.message.orEmpty().contains("Failed to set restore credential key in Blockstore."),
+            e.message,
+        )
     }
 
     /** The log only explains a skip, so a log that cannot be read leaves the restore successful. */
@@ -1172,6 +1849,439 @@ class BackupRestoreControllerImplTest {
 
         assertEquals("Backup (CLOUD_ENCRYPTED) timed out after 200ms", e.message)
         assertEquals("am force-stop $PACKAGE", device.commands.last())
+    }
+
+    @Test
+    fun performBackupRestoresDeviceBackupSettingsWhenTimedOut() {
+        device.onShell { command ->
+            when (command) {
+                "bmgr enabled" -> shellOutput("Backup Manager currently disabled\n")
+                "bmgr list transports" -> shellOutput("    $LOCAL_TRANSPORT\n  * $GMS_TRANSPORT\n")
+                "settings get secure backup_enable_testing_flows" -> shellOutput("0\n")
+                "settings get secure backup_testing_flows_type" -> shellOutput("null\n")
+                else -> null
+            }
+        }
+        val controller =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                backupServiceProvider = { CancellationReturningBackupService() },
+            )
+
+        assertFailsWith<IOException> {
+            runBlocking {
+                controller.performBackup(
+                    BackupTransportMode.CLOUD_ENCRYPTED,
+                    outputDir(),
+                    SHORT_TIMEOUT,
+                )
+            }
+        }
+
+        assertEquals(
+            listOf(
+                "bmgr transport '$GMS_TRANSPORT'",
+                "settings put secure backup_enable_testing_flows 0",
+                "settings delete secure backup_testing_flows_type",
+                "bmgr enable false",
+                "am force-stop $PACKAGE",
+            ),
+            device.commands.takeLast(5),
+        )
+    }
+
+    @Test
+    fun performRestoreRestoresDeviceBackupSettingsWhenCancelled() = runBlocking {
+        device.onShell { command ->
+            when (command) {
+                "bmgr enabled" -> shellOutput("Backup Manager currently enabled\n")
+                "bmgr list transports" -> shellOutput("    $LOCAL_TRANSPORT\n  * $GMS_TRANSPORT\n")
+                "settings get secure backup_enable_testing_flows" -> shellOutput("0\n")
+                "settings get secure backup_testing_flows_type" -> shellOutput("1\n")
+                else -> null
+            }
+        }
+        var restoreStarted = false
+        val hangingRestoreService =
+            object : BackupService by mock(BackupService::class.java) {
+                override suspend fun restore(
+                    serialNumber: String,
+                    backupFile: Path,
+                    listener: BackupProgressListener?,
+                ): BackupResult {
+                    restoreStarted = true
+                    awaitCancellation()
+                }
+            }
+        val controller =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                backupServiceProvider = { hangingRestoreService },
+            )
+        val archive = tempFolder.newFile("backup_cloud_encrypted_device.zip").toPath()
+
+        val job = launch { controller.performRestore(archive) }
+        withTimeout(10.seconds) { while (!restoreStarted) delay(10) }
+        job.cancelAndJoin()
+
+        assertEquals(
+            listOf(
+                "bmgr transport '$GMS_TRANSPORT'",
+                "settings put secure backup_enable_testing_flows 0",
+                "settings put secure backup_testing_flows_type 1",
+                "bmgr enable true",
+            ),
+            device.commands.takeLast(4),
+        )
+    }
+
+    @Test
+    fun performBackupAndRestoreRetryOnceOnTestingFlowPermissionDenial() = runBlocking {
+        var backupCalls = 0
+        var restoreCalls = 0
+        val denial =
+            BackupException(
+                ErrorCode.READ_CONTENT_FAILED,
+                "SecurityException: Permission Denial: opening provider " +
+                    "com.google.android.gms.backup.common.testingflows.GmsFileProvider",
+            )
+        val flakyService =
+            object : BackupService by mock(BackupService::class.java) {
+                override suspend fun backup(
+                    serialNumber: String,
+                    applicationId: String,
+                    type: BackupType,
+                    backupFile: Path,
+                    listener: BackupProgressListener?,
+                ): BackupResult {
+                    return if (++backupCalls == 1) {
+                        BackupResult.Error(ErrorCode.READ_CONTENT_FAILED, denial)
+                    } else {
+                        backupFile.toFile().writeText("archive")
+                        BackupResult.Success
+                    }
+                }
+
+                override suspend fun restore(
+                    serialNumber: String,
+                    backupFile: Path,
+                    listener: BackupProgressListener?,
+                ): BackupResult {
+                    return if (++restoreCalls == 1) {
+                        BackupResult.Error(ErrorCode.WRITE_CONTENT_FAILED, denial)
+                    } else {
+                        BackupResult.Success
+                    }
+                }
+            }
+        val flakyController =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                backupServiceProvider = { flakyService },
+            )
+
+        val archive =
+            flakyController.performBackup(BackupTransportMode.CLOUD_ENCRYPTED, outputDir())
+        flakyController.performRestore(archive)
+
+        assertEquals(2, backupCalls)
+        assertEquals(2, restoreCalls)
+    }
+
+    @Test
+    fun performRestorePermissionDenialRetryRefreshesLogcatWindowAndRestoresSettingsOnTimeout() =
+        runBlocking {
+            val archive = tempFolder.newFile().toPath()
+            writeServiceArchive(archive, authBackup = ByteArray(162) { 1 })
+            val denial =
+                BackupException(
+                    ErrorCode.READ_CONTENT_FAILED,
+                    "SecurityException: Permission Denial: opening provider GmsFileProvider",
+                )
+
+            // 1. Retry succeeds: logcat uses refreshed retry clock and publishes telemetry once.
+            var clockCall = 0
+            var restoreAttempts = 0
+            val publishedKeys = mutableListOf<Pair<String, String>>()
+            device.onShell { cmd ->
+                when {
+                    cmd == "date +%s" -> shellOutput("${1700000000 + (++clockCall) * 10}\n")
+                    cmd.startsWith("logcat -d -t ") -> shellOutput(RESTORED_KEY_LOG)
+                    else -> null
+                }
+            }
+            val retrySuccessService =
+                object : BackupService by mock(BackupService::class.java) {
+                    override suspend fun restore(
+                        serialNumber: String,
+                        backupFile: Path,
+                        listener: BackupProgressListener?,
+                    ): BackupResult =
+                        if (++restoreAttempts == 1) {
+                            BackupResult.Error(ErrorCode.READ_CONTENT_FAILED, denial)
+                        } else {
+                            BackupResult.Success
+                        }
+                }
+            val retryController =
+                BackupRestoreControllerImpl(
+                    device.session,
+                    FAKE_SERIAL,
+                    34,
+                    PACKAGE,
+                    telemetryPublisher = { k, v -> publishedKeys += k to v },
+                    backupServiceProvider = { retrySuccessService },
+                )
+
+            retryController.performRestore(archive)
+
+            assertEquals(2, restoreAttempts)
+            assertEquals("logcat -d -t 1700000020.000", device.commands.last())
+            assertEquals(
+                listOf(BackupReportKeys.RESTORE_CREDENTIAL_RESTORED to "true"),
+                publishedKeys,
+            )
+
+            // 2. Retry times out: original pre-attempt-1 settings snapshot is restored.
+            var timeoutAttempts = 0
+            device.onShell { cmd ->
+                when (cmd) {
+                    "bmgr enabled" -> shellOutput("Backup Manager currently enabled\n")
+                    "bmgr list transports" -> shellOutput("  * $GMS_TRANSPORT\n")
+                    "settings get secure backup_enable_testing_flows" -> shellOutput("null\n")
+                    "settings get secure backup_testing_flows_type" -> shellOutput("null\n")
+                    else -> null
+                }
+            }
+            val retryTimeoutService =
+                object : BackupService by mock(BackupService::class.java) {
+                    override suspend fun restore(
+                        serialNumber: String,
+                        backupFile: Path,
+                        listener: BackupProgressListener?,
+                    ): BackupResult =
+                        if (++timeoutAttempts == 1) {
+                            BackupResult.Error(ErrorCode.READ_CONTENT_FAILED, denial)
+                        } else {
+                            delay(60_000)
+                            BackupResult.Success
+                        }
+                }
+            val timeoutController =
+                BackupRestoreControllerImpl(
+                    device.session,
+                    FAKE_SERIAL,
+                    34,
+                    PACKAGE,
+                    backupServiceProvider = { retryTimeoutService },
+                )
+
+            assertFailsWith<BackupRestoreException> {
+                timeoutController.performRestore(archive, Duration.ofMillis(500))
+            }
+
+            assertEquals(2, timeoutAttempts)
+            assertTrue(
+                device.commands.contains("bmgr transport '$GMS_TRANSPORT'"),
+                "${device.commands}",
+            )
+            assertTrue(
+                device.commands.contains("settings delete secure backup_enable_testing_flows"),
+                "${device.commands}",
+            )
+            assertTrue(
+                device.commands.contains("settings delete secure backup_testing_flows_type"),
+                "${device.commands}",
+            )
+            assertTrue(device.commands.contains("bmgr enable true"), "${device.commands}")
+        }
+
+    @Test
+    fun performBackupRetriesTestingFlowPermissionDenialAtMostOnce() {
+        var backupCalls = 0
+        val denial =
+            BackupException(
+                ErrorCode.READ_CONTENT_FAILED,
+                "Permission Denial: opening provider GmsFileProvider",
+            )
+        val alwaysDeniedService =
+            object : BackupService by mock(BackupService::class.java) {
+                override suspend fun backup(
+                    serialNumber: String,
+                    applicationId: String,
+                    type: BackupType,
+                    backupFile: Path,
+                    listener: BackupProgressListener?,
+                ): BackupResult {
+                    backupCalls++
+                    return BackupResult.Error(ErrorCode.READ_CONTENT_FAILED, denial)
+                }
+            }
+        val flakyController =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                backupServiceProvider = { alwaysDeniedService },
+            )
+
+        assertFailsWith<BackupRestoreException> {
+            runBlocking {
+                flakyController.performBackup(BackupTransportMode.CLOUD_ENCRYPTED, outputDir())
+            }
+        }
+        assertEquals(2, backupCalls)
+    }
+
+    @Test
+    fun runOnDeviceWithTimeoutLongerThanDefaultShellTimeoutIsNotCutShort() = runBlocking {
+        val controllerWithShortShellDefault =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                defaultCommandTimeout = 50.milliseconds,
+            )
+        device.hangOn { it.startsWith("am instrument") }
+
+        val elapsed = measureTime {
+            val result =
+                controllerWithShortShellDefault.runOnDevice(
+                    "com.example.SlowAction",
+                    timeout = Duration.ofMillis(250),
+                )
+            assertEquals(BackupActionResult.Failure("Timed out after 250ms"), result)
+        }
+
+        assertTrue(elapsed >= 200.milliseconds, "Cut short at $elapsed")
+    }
+
+    @Test
+    fun clearAppDataForIsolationRegrantsRuntimePermissionsWhileExplicitClearAppDataDoesNot() =
+        runBlocking {
+            device.onShell { command ->
+                when (command) {
+                    "dumpsys package $PACKAGE" ->
+                        shellOutput(
+                            packageDump(
+                                PACKAGE,
+                                stopped = false,
+                                runtimePermissions =
+                                    listOf(
+                                        "android.permission.POST_NOTIFICATIONS: granted=true, " +
+                                            "flags=[ USER_SET ]",
+                                        "android.permission.CAMERA: granted=false",
+                                    ),
+                            )
+                        )
+                    "pm clear $PACKAGE" -> shellOutput("Success\n")
+                    else -> null
+                }
+            }
+
+            controller.clearAppData()
+            assertTrue(device.commands.none { it.startsWith("pm grant ") }, "${device.commands}")
+
+            controller.clearAppDataForIsolation()
+            assertEquals(
+                listOf("pm grant $PACKAGE android.permission.POST_NOTIFICATIONS"),
+                device.commands.filter { it.startsWith("pm grant ") },
+            )
+        }
+
+    @Test
+    fun clearAppDataForIsolationWaitsRemainingWindowAfterGmsRestoreOnlyOnApi31To34() = runBlocking {
+        device.onShell { command ->
+            when (command) {
+                "pm clear $PACKAGE" -> shellOutput("Success\n")
+                else -> null
+            }
+        }
+        val tracker = RestoreCredentialWindowTracker(window = 250.milliseconds)
+        val api34Controller =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                backupServiceProvider = { fakeBackupService() },
+                restoreWindowTracker = tracker,
+            )
+        val api35Controller =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                35,
+                PACKAGE,
+                backupServiceProvider = { fakeBackupService() },
+                restoreWindowTracker = tracker,
+            )
+        val archive = tempFolder.newFile("backup_d2d.zip").toPath()
+
+        // No restore has run yet -> 0 ms wait on API 34.
+        val beforeRestore = measureTime { api34Controller.clearAppDataForIsolation() }
+        assertTrue(beforeRestore < 150.milliseconds, "Unexpected wait: $beforeRestore")
+
+        // After a GMS restore on API 34, automatic isolation waits out the remaining window.
+        api34Controller.performRestore(archive)
+        val afterRestore = measureTime { api34Controller.clearAppDataForIsolation() }
+        assertTrue(afterRestore >= 200.milliseconds, "Did not wait out window: $afterRestore")
+
+        // On API 35, no wait is needed even immediately after a recorded restore.
+        tracker.recordRestoreCompleted(FAKE_SERIAL)
+        val onApi35 = measureTime { api35Controller.clearAppDataForIsolation() }
+        assertTrue(onApi35 < 150.milliseconds, "Unexpected wait on API 35: $onApi35")
+    }
+
+    @Test
+    fun uninstallAppAndReinstallAppClearRestoreCredentialWindowTracker() = runBlocking {
+        val apk = tempFolder.newFile("app-debug.apk").toPath()
+        device.onShell { command ->
+            when {
+                command == "pm clear $PACKAGE" -> shellOutput("Success\n")
+                command == "pm path $PACKAGE" -> shellOutput("package:/data/app/a/base.apk\n")
+                command == "pm uninstall $PACKAGE" -> shellOutput("Success\n")
+                command.startsWith("pm install ") -> shellOutput("Success\n")
+                else -> null
+            }
+        }
+        val tracker = RestoreCredentialWindowTracker(window = 2.seconds)
+        val api34Controller =
+            BackupRestoreControllerImpl(
+                device.session,
+                FAKE_SERIAL,
+                34,
+                PACKAGE,
+                testedApks = listOf(apk),
+                backupServiceProvider = { fakeBackupService() },
+                restoreWindowTracker = tracker,
+            )
+        val archive = tempFolder.newFile("backup_d2d.zip").toPath()
+
+        api34Controller.performRestore(archive)
+        assertTrue(tracker.remainingWindow(FAKE_SERIAL) > kotlin.time.Duration.ZERO)
+        api34Controller.uninstallApp()
+        assertEquals(kotlin.time.Duration.ZERO, tracker.remainingWindow(FAKE_SERIAL))
+        val afterUninstall = measureTime { api34Controller.clearAppDataForIsolation() }
+        assertTrue(afterUninstall < 500.milliseconds, "Unexpected wait: $afterUninstall")
+
+        api34Controller.performRestore(archive)
+        assertTrue(tracker.remainingWindow(FAKE_SERIAL) > kotlin.time.Duration.ZERO)
+        api34Controller.reinstallApp()
+        assertEquals(kotlin.time.Duration.ZERO, tracker.remainingWindow(FAKE_SERIAL))
+        val afterReinstall = measureTime { api34Controller.clearAppDataForIsolation() }
+        assertTrue(afterReinstall < 500.milliseconds, "Unexpected wait: $afterReinstall")
     }
 
     @Test
@@ -1354,7 +2464,7 @@ class BackupRestoreControllerImplTest {
             }
         val backup = device.commands.indexOfFirst { it.startsWith("bmgr") }
         assertEquals(
-            listOf("dumpsys package $PACKAGE", "dumpsys backup"),
+            listOf("rm -f -- '$RUN_TOKEN_FILE'", "dumpsys package $PACKAGE", "dumpsys backup"),
             device.commands.subList(seed + 1, backup),
         )
     }
@@ -1542,6 +2652,141 @@ class BackupRestoreControllerImplTest {
 
         val summary = assertNotNull(controller.lastExecutionSummary)
         assertTrue(summary.isSuccess)
+    }
+
+    @Test
+    fun flowWithoutAppDataDomainsStillFailsWhenAndroidSkipsRestoreEvenIfAuthDataWasRestored() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        RESTORED_KEY_LOG +
+                            "10-14 07:21:50.800   686  1708 I BackupManagerService: " +
+                            "Package $PACKAGE: Source version 14 > installed version 13\n"
+                    )
+                else -> null
+            }
+        }
+        onServiceBackup = { path ->
+            writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3, 4))
+        }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    controller.runBackupRestoreFlow(
+                        listOf(CUSTOM_DATA),
+                        outputDir(),
+                        BackupTransportMode.DEVICE_TO_DEVICE,
+                    )
+                }
+            }
+
+        assertTrue(e.message.orEmpty().contains("android:restoreAnyVersion=\"true\""), e.message)
+        assertTrue(
+            e.message.orEmpty().contains("Written 4 out of 4 bytes to Blockstore."),
+            e.message,
+        )
+        assertFailure(BackupExecutionStage.RESTORE, BackupErrorCode.RESTORE_FAILED)
+    }
+
+    @Test
+    fun flowIncludesPlayServicesRestoreCredentialLogsWhenVerificationFails() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666 18335 18694 I Backup  : [TestingFlowsUtils] " +
+                            "Restore Credential Key present for package: $PACKAGE\n" +
+                            "10-14 07:21:50.700 18335 18694 E Backup  : [TestingFlowsUtils] " +
+                            "Failed to set restore credential key in Blockstore.\n"
+                    )
+                command.contains(CUSTOM_VERIFY) ->
+                    shellOutput(runnerStdout("""{"status":"failure","error":"No restore key"}"""))
+                else -> null
+            }
+        }
+        onServiceBackup = { path ->
+            writeServiceArchive(path, authBackup = ByteArray(162) { 1 })
+        }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    controller.runBackupRestoreFlow(
+                        CUSTOM_DATA,
+                        outputDir(),
+                        BackupTransportMode.CLOUD_ENCRYPTED,
+                    )
+                }
+            }
+
+        assertTrue(
+            e.message
+                .orEmpty()
+                .startsWith("VerifyKeyAction failed for $CUSTOM_DATA: No restore key"),
+            e.message,
+        )
+        assertTrue(
+            e.message.orEmpty().contains("Google Play services restore credential logs:"),
+            e.message,
+        )
+        assertTrue(
+            e.message.orEmpty().contains("Failed to set restore credential key in Blockstore."),
+            e.message,
+        )
+        assertEquals("162", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_BYTES])
+        assertEquals("false", publishedMetrics[BackupReportKeys.RESTORE_CREDENTIAL_RESTORED])
+        assertFailure(BackupExecutionStage.VERIFICATION, BackupErrorCode.VERIFICATION_FAILED)
+    }
+
+    @Test
+    fun flowOmitsBenignRestoreCredentialAbsenceLogsForNonCredentialPreferenceFailure() {
+        onHealthyDevice { command ->
+            when {
+                command == "date +%s" -> shellOutput("1700000000\n")
+                command.startsWith("logcat") ->
+                    shellOutput(
+                        "10-14 07:21:50.666 18335 18694 I Backup  : [TestingFlowsUtils] " +
+                            "Auth backup file does not exist.\n"
+                    )
+                command.contains(BackupRestoreController.ACTION_ASSERT_STORAGE) ->
+                    shellOutput(
+                        runnerStdout(
+                            """{"status":"failure","error":"Expected 'dark' but found 'light'"}"""
+                        )
+                    )
+                else -> null
+            }
+        }
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = null) }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    controller.runBackupRestoreFlow(
+                        StorageDomain.Preference("prefs", "theme", "dark"),
+                        outputDir(),
+                        BackupTransportMode.CLOUD_ENCRYPTED,
+                    )
+                }
+            }
+
+        assertTrue(
+            e.message.orEmpty().contains("Expected 'dark' but found 'light'"),
+            e.message,
+        )
+        assertFalse(
+            e.message.orEmpty().contains("Google Play services restore credential logs:"),
+            e.message,
+        )
+        assertFalse(
+            e.message.orEmpty().contains("Auth backup file does not exist."),
+            e.message,
+        )
+        assertFailure(BackupExecutionStage.VERIFICATION, BackupErrorCode.VERIFICATION_FAILED)
     }
 
     /** Authentication data doesn't make up for the app data that the storage domains need. */
@@ -1822,9 +3067,52 @@ class BackupRestoreControllerImplTest {
         }
 
         assertFailure(
-            BackupExecutionStage.RESTORE,
+            BackupExecutionStage.PRECONDITION,
             BackupErrorCode.GMSCORE_OUTDATED_OR_MISSING,
             controller,
+        )
+        assertEquals(
+            listOf("pm list packages --show-versioncode com.google.android.gms"),
+            device.commands,
+        )
+    }
+
+    @Test
+    fun flowFailsFastBeforeSeedingWhenRestoreTargetHasOutdatedGooglePlayServices() {
+        onHealthyDevice()
+        val targetDevice = FakeAdbDevice("target-api37")
+        targetDevice.onShell(gmsAnswers(gmsVersionCode = 263238038))
+        val targetController =
+            BackupRestoreControllerImpl(
+                targetDevice.session,
+                "target-api37",
+                37,
+                PACKAGE,
+                backupServiceProvider = { fakeBackupService() },
+            )
+
+        assertFailsWith<BackupRestoreException> {
+            runBlocking {
+                controller.runBackupRestoreFlow(
+                    PREFERENCE,
+                    outputDir(),
+                    BackupTransportMode.DEVICE_TO_DEVICE,
+                    restoreOn = targetController,
+                )
+            }
+        }
+
+        assertFailure(
+            BackupExecutionStage.PRECONDITION,
+            BackupErrorCode.GMSCORE_OUTDATED_OR_MISSING,
+        )
+        assertTrue(
+            device.commands.isEmpty(),
+            "Source must not seed before GMS check: ${device.commands}",
+        )
+        assertEquals(
+            listOf("pm list packages --show-versioncode com.google.android.gms"),
+            targetDevice.commands,
         )
     }
 
@@ -1930,6 +3218,83 @@ class BackupRestoreControllerImplTest {
 
         assertEquals("VerifyKeyAction failed for $CUSTOM_DATA: No restore key", e.message)
         assertFailure(BackupExecutionStage.VERIFICATION, BackupErrorCode.VERIFICATION_FAILED)
+    }
+
+    @Test
+    fun flowIncludesDeviceStackTraceWhenCustomActionThrowsAndKeepsReportCalloutTitle() {
+        val stackTrace =
+            "java.lang.IllegalStateException: missing user_session token\n" +
+                "\tat com.example.backup.VerifyKeyAction.execute(VerifyKeyAction.kt:42)\n" +
+                "\tat androidx.test.backup.BackupRestoreTestRunner.onStart(BackupRestoreTestRunner.kt:210)"
+        onHealthyDevice { command ->
+            if (command.contains(CUSTOM_VERIFY)) {
+                shellOutput(
+                    instrumentOutput(
+                        buildJsonObject {
+                            put("isSuccess", false)
+                            put(
+                                "errorMessage",
+                                "Exception executing action: missing user_session token",
+                            )
+                            put("stackTrace", stackTrace)
+                        }
+                            .toString()
+                    )
+                )
+            } else {
+                null
+            }
+        }
+        val capture =
+            TestExecutionCapture(
+                start = Instant.now(),
+                isShared = false,
+                testClassName = null,
+                testMethodName = null,
+            )
+        try {
+            val e =
+                assertFailsWith<IOException> {
+                    runBlocking {
+                        controller.runBackupRestoreFlow(CUSTOM_DATA, outputDir(), LOCAL)
+                    }
+                }
+
+            assertEquals(
+                "VerifyKeyAction failed for $CUSTOM_DATA: " +
+                    "Exception executing action: missing user_session token\n$stackTrace",
+                e.message,
+            )
+            assertFailure(BackupExecutionStage.VERIFICATION, BackupErrorCode.VERIFICATION_FAILED)
+
+            val record =
+                capture
+                    .buildFinalizedReport(
+                        savedLogcatFiles = emptyMap(),
+                        failure = e,
+                        suiteProperties =
+                            suiteBackupProperties(
+                                dataExtractionRulesRef = "@xml/data_extraction_rules",
+                                dataExtractionRulesXml =
+                                    """<data-extraction-rules><cloud-backup>""" +
+                                        """<exclude domain="sharedpref" path="user_session.xml" />""" +
+                                        """</cloud-backup></data-extraction-rules>""",
+                            ),
+                        filePublisher = null,
+                    )
+                    .record
+            val callout = assertNotNull(record.callout)
+            assertEquals(5, callout.failedStep)
+            assertEquals("Assertion failed at Verify", callout.title)
+            assertEquals(e.message, callout.message)
+            assertEquals(
+                "data_extraction_rules.xml excludes domain=\"sharedpref\" " +
+                    "path=\"user_session.xml\" for <cloud-backup>.",
+                callout.likelyCause,
+            )
+        } finally {
+            capture.close()
+        }
     }
 
     /** The verify action can't get a key that the runner reads itself, so the flow stops early. */
@@ -2040,7 +3405,7 @@ class BackupRestoreControllerImplTest {
             )
         }
 
-        val commands = instrumentCommands()
+        val commands = instrumentCommands().map(::withoutRunToken)
         assertEquals(
             listOf(POPULATE, CUSTOM_POPULATE, POPULATE, ASSERT, CUSTOM_VERIFY, ASSERT),
             commands.map { actionClassOf(it) },
@@ -2350,7 +3715,7 @@ class BackupRestoreControllerImplTest {
             listOf(seedFile, verifyFile).map {
                 "am instrument -w -e actionClass '$BATCH' -e argsFile '$it' $PACKAGE.test/$RUNNER"
             },
-            instrumentCommands(),
+            instrumentCommands().map(::withoutRunToken),
         )
         val seedArgs = Json.parseToJsonElement(device.pushedContents.getValue(seedFile)).jsonObject
         assertEquals(setOf("calls"), seedArgs.keys)
@@ -2632,6 +3997,13 @@ class BackupRestoreControllerImplTest {
     private fun instrumentCommands(device: FakeAdbDevice = this.device): List<String> =
         device.commands.filter { it.startsWith("am instrument") }
 
+    /** Returns the run token that the `am instrument` command [command] passes to the runner. */
+    private fun runTokenOf(command: String): String =
+        assertNotNull(RUN_TOKEN_ARGUMENT.find(command), command).groupValues[1]
+
+    /** Returns the `am instrument` command [command] without its run token, which no other has. */
+    private fun withoutRunToken(command: String): String = command.replace(RUN_TOKEN_ARGUMENT, "")
+
     /** Returns the class of the action that [command] runs, or nothing if it runs none. */
     private fun actionClassOf(command: String): String =
         command.substringAfter("-e actionClass '", "").substringBefore("'")
@@ -2643,7 +4015,7 @@ class BackupRestoreControllerImplTest {
     private fun batchCalls(command: String): List<Pair<String, Map<String, String>>> {
         assertEquals(BATCH, actionClassOf(command), command)
         return decodeCalls(
-            command
+            withoutRunToken(command)
                 .substringAfter(" -e calls '")
                 .substringBeforeLast("' ")
                 // Undoes the shell quoting of the argument.
@@ -2866,6 +4238,12 @@ class BackupRestoreControllerImplTest {
     private companion object {
         const val PACKAGE = "com.example.app"
         const val RUNNER = "androidx.test.backup.BackupRestoreTestRunner"
+
+        /** The device file in which the host keeps the token of the run that it waits for. */
+        const val RUN_TOKEN_FILE = "/data/local/tmp/backup_run_$PACKAGE.token"
+
+        /** The run token in an `am instrument` command, as the last argument of the runner. */
+        val RUN_TOKEN_ARGUMENT = Regex(" -e runToken '([0-9a-f-]{36})'(?= \\S+$)")
         const val POPULATE = "androidx.test.backup.actions.PopulateStorageAction"
         const val ASSERT = "androidx.test.backup.actions.AssertStorageAction"
         const val BATCH = "androidx.test.backup.actions.StorageBatchAction"

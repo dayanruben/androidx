@@ -216,7 +216,11 @@ public sealed interface RemoteBoolean : RemoteValue<Boolean> {
          */
         @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
         public fun fromRemoteInt(intValue: RemoteInt): RemoteBoolean =
-            intValue.constantValueOrNull?.let { RemoteBoolean(it != 0) } ?: RemoteBoolean(intValue)
+            intValue.constantValueOrNull?.let { RemoteBoolean(it != 0) }
+                ?: BooleanPeepholes.tryUnwrapFromRemoteInt(intValue)?.takeUnless {
+                    it is MutableRemoteBoolean
+                }
+                ?: RemoteBoolean(intValue)
 
         /**
          * Creates a named [RemoteBoolean] with an initial value. Named remote booleans can be set
@@ -273,8 +277,6 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
     override val valueKind: RemoteValueKind
         get() = RemoteValueKind.BOOLEAN
 
-    override fun createForIdOrNull(id: Int): RemoteValue<*> = RemoteBoolean.createForId(id)
-
     override fun adaptToType(candidate: RemoteValue<*>): RemoteValue<*> =
         when (candidate) {
             is RemoteBoolean -> candidate
@@ -297,7 +299,7 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         constantValueOrNull?.let {
             return RemoteBoolean(!it)
         }
-        unwrapBooleanNegation(this)?.let {
+        BooleanPeepholes.trySimplifyNot(this)?.let {
             return it
         }
         return RemoteBoolean(
@@ -328,7 +330,15 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         }
 
         if (ifTrue.cacheKey == ifFalse.cacheKey) {
-            return ifTrue
+            return if (ifTrue is MutableRemoteValue<*> && ifFalse !is MutableRemoteValue<*>) {
+                ifFalse
+            } else {
+                ifTrue
+            }
+        }
+
+        BooleanPeepholes.unwrapCanonicalNegation(this)?.let { inner ->
+            return inner.select(ifFalse, ifTrue)
         }
 
         return RemoteString(
@@ -381,7 +391,15 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         }
 
         if (ifTrue.cacheKey == ifFalse.cacheKey) {
-            return ifTrue
+            return if (ifTrue is MutableRemoteValue<*> && ifFalse !is MutableRemoteValue<*>) {
+                ifFalse
+            } else {
+                ifTrue
+            }
+        }
+
+        BooleanPeepholes.unwrapCanonicalNegation(this)?.let { inner ->
+            return inner.select(ifFalse, ifTrue)
         }
 
         val condition = floatComparison ?: SelectFloatCondition.BooleanCondition(this)
@@ -398,7 +416,15 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         }
 
         if (ifTrue.cacheKey == ifFalse.cacheKey) {
-            return ifTrue
+            return if (ifTrue is MutableRemoteValue<*> && ifFalse !is MutableRemoteValue<*>) {
+                ifFalse
+            } else {
+                ifTrue
+            }
+        }
+
+        BooleanPeepholes.unwrapCanonicalNegation(this)?.let { inner ->
+            return inner.select(ifFalse, ifTrue)
         }
 
         val condition = intComparison ?: SelectIntCondition.BooleanCondition(this)
@@ -407,7 +433,11 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
 
     override fun select(ifTrue: RemoteBoolean, ifFalse: RemoteBoolean): RemoteBoolean {
         if (ifTrue.cacheKey == ifFalse.cacheKey) {
-            return ifTrue
+            return if (ifTrue is MutableRemoteValue<*> && ifFalse !is MutableRemoteValue<*>) {
+                ifFalse
+            } else {
+                ifTrue
+            }
         }
 
         // Peephole: both branches are constants
@@ -430,22 +460,8 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
             }
         }
 
-        if (cacheKey.isDeterministic()) {
-            // Peephole: flag ? flag : ifFalse
-            if (cacheKey == ifTrue.cacheKey) {
-                // flag ? flag : false  =>  flag
-                if (ifFalseConst == false) return this
-                // flag ? flag : true   =>  true
-                if (ifFalseConst == true) return ifFalse
-            }
-
-            // Peephole: flag ? ifTrue : flag
-            if (cacheKey == ifFalse.cacheKey) {
-                // flag ? true : flag   =>  flag
-                if (ifTrueConst == true) return this
-                // flag ? false : flag  =>  false
-                if (ifTrueConst == false) return ifTrue
-            }
+        BooleanPeepholes.trySimplifySelectBoolean(this, ifTrue, ifFalse)?.let {
+            return it
         }
 
         val boolKey =
@@ -486,6 +502,10 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
             return RemoteColor(ifTrue)
         }
 
+        BooleanPeepholes.unwrapCanonicalNegation(this)?.let { inner ->
+            return inner.select(ifFalse, ifTrue)
+        }
+
         return lerp(ifFalse, ifTrue, toRemoteInt().toRemoteFloat())
     }
 
@@ -499,7 +519,15 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         }
 
         if (ifTrue.cacheKey == ifFalse.cacheKey) {
-            return ifTrue
+            return if (ifTrue is MutableRemoteValue<*> && ifFalse !is MutableRemoteValue<*>) {
+                ifFalse
+            } else {
+                ifTrue
+            }
+        }
+
+        BooleanPeepholes.unwrapCanonicalNegation(this)?.let { inner ->
+            return inner.select(ifFalse, ifTrue)
         }
 
         return lerp(ifFalse, ifTrue, toRemoteInt().toRemoteFloat())
@@ -523,7 +551,10 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         }
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return REMOTE_BOOLEAN_TRUE
-            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_FALSE
+            if (BooleanPeepholes.isComplement(this, other)) return REMOTE_BOOLEAN_FALSE
+        }
+        BooleanPeepholes.trySimplifyEquality(this, other, isNotEqual = false)?.let {
+            return it
         }
         return RemoteBoolean(
             intValue = intValue.isEqualTo(other.intValue).intValue,
@@ -545,7 +576,10 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         }
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return REMOTE_BOOLEAN_FALSE
-            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_TRUE
+            if (BooleanPeepholes.isComplement(this, other)) return REMOTE_BOOLEAN_TRUE
+        }
+        BooleanPeepholes.trySimplifyEquality(this, other, isNotEqual = true)?.let {
+            return it
         }
         return RemoteBoolean(
             intValue = intValue.isNotEqualTo(other.intValue).intValue,
@@ -564,7 +598,10 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (bConst == false) return this
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return this
-            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_TRUE
+            if (BooleanPeepholes.isComplement(this, other)) return REMOTE_BOOLEAN_TRUE
+        }
+        BooleanPeepholes.trySimplifyOr(this, other)?.let {
+            return it
         }
         return RemoteBoolean(
             intValue = intValue or other.intValue,
@@ -583,7 +620,10 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (bConst == true) return this
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return this
-            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_FALSE
+            if (BooleanPeepholes.isComplement(this, other)) return REMOTE_BOOLEAN_FALSE
+        }
+        BooleanPeepholes.trySimplifyAnd(this, other)?.let {
+            return it
         }
         return RemoteBoolean(
             intValue = intValue and other.intValue,
@@ -603,7 +643,10 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
         if (bConst == true) return !this
         if (cacheKey.isDeterministic()) {
             if (cacheKey == other.cacheKey) return REMOTE_BOOLEAN_FALSE
-            if (isBooleanComplement(this, other)) return REMOTE_BOOLEAN_TRUE
+            if (BooleanPeepholes.isComplement(this, other)) return REMOTE_BOOLEAN_TRUE
+        }
+        BooleanPeepholes.trySimplifyXor(this, other)?.let {
+            return it
         }
         return RemoteBoolean(
             intValue = intValue xor other.intValue,
@@ -616,27 +659,6 @@ private abstract class BaseRemoteBoolean(cacheKey: RemoteStateCacheKey) :
 
     override fun writeToDocument(creationState: RemoteComposeCreationState): Int =
         intValue.writeToDocument(creationState)
-}
-
-private fun unwrapBooleanNegation(value: RemoteBoolean): RemoteBoolean? {
-    val key = value.cacheKey
-    if (key is RemoteOperationCacheKey && key.op == BooleanOperationKey.Not && key.args.size == 1) {
-        return (key.args[0] as? BaseRemoteStateCacheKey)?.getState() as? RemoteBoolean
-    }
-    return null
-}
-
-private fun isBooleanComplement(a: RemoteBoolean, b: RemoteBoolean): Boolean {
-    val aKey = a.cacheKey
-    val bKey = b.cacheKey
-    return (aKey is RemoteOperationCacheKey &&
-        aKey.op == BooleanOperationKey.Not &&
-        aKey.args.size == 1 &&
-        aKey.args[0] == bKey) ||
-        (bKey is RemoteOperationCacheKey &&
-            bKey.op == BooleanOperationKey.Not &&
-            bKey.args.size == 1 &&
-            bKey.args[0] == aKey)
 }
 
 private class RemoteBooleanImpl(

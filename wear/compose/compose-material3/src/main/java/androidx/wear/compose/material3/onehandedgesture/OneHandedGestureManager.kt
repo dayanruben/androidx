@@ -21,9 +21,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
 import android.os.PowerManager
 import android.view.View
 import android.view.ViewGroup
+import androidx.annotation.DrawableRes
 import androidx.collection.MutableIntObjectMap
 import androidx.collection.intListOf
 import androidx.collection.mutableIntObjectMapOf
@@ -78,7 +80,8 @@ internal interface OneHandedGestureManager {
      * Registers a one-handed gesture.
      *
      * @param view The [View] containing the gesturable content.
-     * @param haptic The haptic to trigger events.
+     * @param haptic Provides the current [HapticFeedback] to trigger events, or null if the gesture
+     *   node is not attached.
      * @param gestureConfiguration The [OneHandedGestureConfiguration] defining the gesture.
      * @param onGestureLabel A label used for accessibility or debugging purposes.
      * @param onGestureAvailable Callback invoked to signal that the gesture indicator should be
@@ -92,7 +95,7 @@ internal interface OneHandedGestureManager {
      */
     fun registerGesture(
         view: View,
-        haptic: HapticFeedback,
+        haptic: () -> HapticFeedback?,
         gestureConfiguration: OneHandedGestureConfiguration,
         enabledInAmbient: Boolean,
         onGestureLabel: String?,
@@ -158,13 +161,23 @@ internal interface OneHandedGestureManager {
      * @param isFloating True if the indicator draws outside the boundary of its associated UI
      *   element (e.g., scroll indicator hints rendered adjacent to the track). False if the
      *   indicator is completely contained within the element's layout bounds (e.g., button hints).
-     * @param duration The duration of the gesture indicator animation.
+     * @param duration The fixed duration of the gesture indicator animation, or `null` when
+     *   completion is driven by a platform [android.graphics.drawable.AnimatedVectorDrawable]
+     *   callback.
      */
     fun registerGestureIndicator(
         gestureConfiguration: OneHandedGestureConfiguration,
         isFloating: Boolean,
-        duration: kotlin.time.Duration,
+        duration: kotlin.time.Duration?,
     )
+
+    /**
+     * Unregisters a previously registered gesture indicator for [gestureConfiguration].
+     *
+     * @param gestureConfiguration The [OneHandedGestureConfiguration] whose indicator is leaving
+     *   composition or updating.
+     */
+    fun unregisterGestureIndicator(gestureConfiguration: OneHandedGestureConfiguration)
 
     /**
      * Notifies the manager that a gesture indicator has been successfully displayed to the user.
@@ -197,6 +210,23 @@ internal interface OneHandedGestureManager {
     fun getRegisteredGestureIndicator(
         gestureConfiguration: OneHandedGestureConfiguration
     ): RegisteredIndicator?
+
+    /**
+     * Retrieves the bound SDK gesture and optional OEM-customizable hint drawable resource for the
+     * given [action] and [isFloating] hint style.
+     *
+     * @param context The [Context] used to initialize the Wear SDK gesture manager if needed.
+     * @param action The [OneHandedGestureAction] whose hint is being requested.
+     * @param isFloating True if the indicator draws outside the boundary of its associated UI
+     *   element (overlay style), false otherwise.
+     * @return A [GestureHint] containing the bound SDK gesture (or `GestureEvent.GESTURE_UNKNOWN`)
+     *   and the system-provided [GestureHintDrawable] if available.
+     */
+    fun getGestureHint(
+        context: Context,
+        action: OneHandedGestureAction,
+        isFloating: Boolean,
+    ): GestureHint
 }
 
 internal class OneHandedGestureManagerImpl(
@@ -209,13 +239,13 @@ internal class OneHandedGestureManagerImpl(
     /** Map of registered gestures per View */
     private val gestureRegistries = mutableMapOf<View, GestureRegistry>()
 
-    /** Map of registered gesture configuration to RegisteredIndicator values */
+    /** Map of registered gesture configuration to ref-counted RegisteredIndicator values */
     private val indicatorRegistry =
-        mutableMapOf<OneHandedGestureConfiguration, RegisteredIndicator>()
+        mutableMapOf<OneHandedGestureConfiguration, RefCountedIndicator>()
 
     override fun registerGesture(
         view: View,
-        haptic: HapticFeedback,
+        haptic: () -> HapticFeedback?,
         gestureConfiguration: OneHandedGestureConfiguration,
         enabledInAmbient: Boolean,
         onGestureLabel: String?,
@@ -231,11 +261,10 @@ internal class OneHandedGestureManagerImpl(
                 defaultValue = {
                     GestureRegistry(
                         view,
-                        haptic,
                         scope,
                         gestureInputManager,
                         isOverlayProvider = { config ->
-                            indicatorRegistry[config]?.isFloating ?: false
+                            indicatorRegistry[config]?.indicator?.isFloating ?: false
                         },
                         deviceInteractivity,
                     )
@@ -243,6 +272,7 @@ internal class OneHandedGestureManagerImpl(
             )
 
         gestureRegistry.register(
+            haptic,
             gestureConfiguration,
             enabledInAmbient,
             onGestureLabel,
@@ -292,14 +322,26 @@ internal class OneHandedGestureManagerImpl(
     override fun registerGestureIndicator(
         gestureConfiguration: OneHandedGestureConfiguration,
         isFloating: Boolean,
-        duration: kotlin.time.Duration,
+        duration: kotlin.time.Duration?,
     ) {
         val newValue = RegisteredIndicator(isFloating, duration)
 
-        val current = indicatorRegistry.getOrPut(gestureConfiguration) { newValue }
+        val current = indicatorRegistry[gestureConfiguration]
+        if (current != null) {
+            require(current.indicator == newValue) {
+                "Incompatible Gesture Indicators registered for the same OneHandedGestureConfiguration - see $gestureConfiguration"
+            }
+            current.refCount++
+        } else {
+            indicatorRegistry[gestureConfiguration] = RefCountedIndicator(newValue)
+        }
+    }
 
-        require(current == newValue) {
-            "Incompatible Gesture Indicators registered for the same OneHandedGestureConfiguration - see $gestureConfiguration"
+    override fun unregisterGestureIndicator(gestureConfiguration: OneHandedGestureConfiguration) {
+        val current = indicatorRegistry[gestureConfiguration] ?: return
+        current.refCount--
+        if (current.refCount <= 0) {
+            indicatorRegistry.remove(gestureConfiguration)
         }
     }
 
@@ -341,7 +383,34 @@ internal class OneHandedGestureManagerImpl(
     override fun getRegisteredGestureIndicator(
         gestureConfiguration: OneHandedGestureConfiguration
     ): RegisteredIndicator? {
-        return indicatorRegistry[gestureConfiguration]
+        return indicatorRegistry[gestureConfiguration]?.indicator
+    }
+
+    private data class RefCountedIndicator(
+        val indicator: RegisteredIndicator,
+        var refCount: Int = 1,
+    )
+
+    override fun getGestureHint(
+        context: Context,
+        action: OneHandedGestureAction,
+        isFloating: Boolean,
+    ): GestureHint {
+        if (!gestureInputManager.isAvailable(context)) {
+            return GestureHint(GestureEvent.GESTURE_UNKNOWN, null)
+        }
+        val sdkGesture =
+            gestureInputManager.getGestureForAction(
+                toSdkGestureAction(action),
+                requireEnabled = false,
+            )
+        val hintDrawable =
+            if (sdkGesture != GestureEvent.GESTURE_UNKNOWN) {
+                gestureInputManager.getGestureHintDrawable(sdkGesture, isOverlay = isFloating)
+            } else {
+                null
+            }
+        return GestureHint(sdkGesture, hintDrawable)
     }
 
     private fun isInteractive(): Boolean = deviceInteractivity.isInteractive(applicationContext)
@@ -354,7 +423,6 @@ internal class OneHandedGestureManagerImpl(
 
 internal class GestureRegistry(
     private val view: View,
-    private val haptic: HapticFeedback,
     private val scope: CoroutineScope,
     private val gestureInputManager: SdkGestureInputManager,
     private val isOverlayProvider: (OneHandedGestureConfiguration) -> Boolean,
@@ -367,6 +435,7 @@ internal class GestureRegistry(
         GestureAccessibilityAnnouncer(view, gestureInputManager)
 
     fun register(
+        haptic: () -> HapticFeedback?,
         gestureConfiguration: OneHandedGestureConfiguration,
         enabledInAmbient: Boolean,
         onGestureLabel: String?,
@@ -379,6 +448,7 @@ internal class GestureRegistry(
         gestureAccessibilityAnnouncer.attach(gestureConfiguration.action)
         registeredGestures.add(
             RegisteredGesture(
+                haptic,
                 gestureConfiguration,
                 enabledInAmbient,
                 onGestureLabel,
@@ -421,11 +491,13 @@ internal class GestureRegistry(
         val index = registeredGestures.indexOfFirst { registeredGesture ->
             registeredGesture.gestureConfiguration == oldGestureConfiguration
         }
+        val haptic = registeredGestures[index].haptic
         val isActive = registeredGestures[index].isActive
         val size = registeredGestures[index].size
 
         registeredGestures.removeAt(index)
         register(
+            haptic,
             newGestureConfiguration,
             newEnabledInAmbient,
             newOnGestureLabel,
@@ -609,8 +681,10 @@ internal class GestureRegistry(
                         gesture.isActive()
                 ) {
                     if (!hapticDone) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        hapticDone = true
+                        gesture.haptic()?.let { haptic ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            hapticDone = true
+                        }
                     }
 
                     gesture.onGesture(gesture.size().center.toOffset())
@@ -648,6 +722,7 @@ internal class GestureRegistry(
         mutableIntObjectMapOf()
 
     private class RegisteredGesture(
+        val haptic: () -> HapticFeedback?,
         val gestureConfiguration: OneHandedGestureConfiguration,
         val enabledInAmbient: Boolean,
         val onGestureLabel: String?,
@@ -663,7 +738,17 @@ internal class GestureRegistry(
     }
 }
 
-internal data class RegisteredIndicator(val isFloating: Boolean, val duration: kotlin.time.Duration)
+internal data class RegisteredIndicator(
+    val isFloating: Boolean,
+    val duration: kotlin.time.Duration?,
+)
+
+internal data class GestureHintDrawable(
+    val resourcesPackageName: String,
+    @DrawableRes val drawableResId: Int,
+)
+
+internal data class GestureHint(val sdkGesture: Int, val drawable: GestureHintDrawable?)
 
 internal interface SdkGestureInputManager {
     fun isAvailable(context: Context): Boolean
@@ -685,16 +770,22 @@ internal interface SdkGestureInputManager {
 
     /**
      * Returns the gesture (one of the `GestureEvent.GESTURE_*` values) that is currently bound to
-     * [sdkGestureAction], or `GestureEvent.GESTURE_UNKNOWN` if it cannot be determined or the
-     * action is not supported or not enabled.
+     * [sdkGestureAction], or `GestureEvent.GESTURE_UNKNOWN` if it cannot be determined, the action
+     * is not supported, or [requireEnabled] is true and the action is not enabled.
      */
-    fun getGestureForAction(sdkGestureAction: Int): Int
+    fun getGestureForAction(sdkGestureAction: Int, requireEnabled: Boolean = true): Int
 
     /**
      * Returns the system-provided, localized accessibility name of [sdkGesture] (for example
      * "Double pinch"), which may be customized by OEMs, or null if it is not available.
      */
     fun getGestureAccessibilityName(sdkGesture: Int): CharSequence?
+
+    /**
+     * Returns the system-provided, OEM-overridable hint drawable resource (package name and
+     * drawable resource ID) for [sdkGesture] and [isOverlay], or null if it is not available.
+     */
+    fun getGestureHintDrawable(sdkGesture: Int, isOverlay: Boolean): GestureHintDrawable?
 }
 
 internal class SdkGestureInputManagerImpl : SdkGestureInputManager {
@@ -780,12 +871,12 @@ internal class SdkGestureInputManagerImpl : SdkGestureInputManager {
         }
     }
 
-    override fun getGestureForAction(sdkGestureAction: Int): Int {
+    override fun getGestureForAction(sdkGestureAction: Int, requireEnabled: Boolean): Int {
         val manager = gestureInputManager ?: return GestureEvent.GESTURE_UNKNOWN
         return try {
             if (
                 manager.isActionSupported(sdkGestureAction) &&
-                    manager.isActionEnabled(sdkGestureAction)
+                    (!requireEnabled || manager.isActionEnabled(sdkGestureAction))
             ) {
                 manager.getGestureForAction(sdkGestureAction)
             } else {
@@ -808,6 +899,36 @@ internal class SdkGestureInputManagerImpl : SdkGestureInputManager {
                 manager
                     .getGestureDescriptor(sdkGesture)
                     ?.getAccessibilityDescription(GestureDescriptor.DESCRIPTION_TYPE_GESTURE_NAME)
+            } else {
+                null
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    override fun getGestureHintDrawable(
+        sdkGesture: Int,
+        isOverlay: Boolean,
+    ): GestureHintDrawable? {
+        val manager = gestureInputManager ?: return null
+        if (sdkGesture == GestureEvent.GESTURE_UNKNOWN) {
+            return null
+        }
+        return try {
+            if (
+                WearApiVersionHelper.isApiVersionAtLeast(WearApiVersionHelper.WEAR_CINNAMON_BUN_2)
+            ) {
+                val packageName = manager.resourcesPackageName ?: return null
+                val flags = if (isOverlay) GestureInputManager.FLAG_HINT_STYLE_OVERLAY else 0
+                val resId =
+                    manager.getGestureDescriptor(sdkGesture)?.getHintDrawableResId(flags)
+                        ?: Resources.ID_NULL
+                if (resId != Resources.ID_NULL) {
+                    GestureHintDrawable(packageName, resId)
+                } else {
+                    null
+                }
             } else {
                 null
             }

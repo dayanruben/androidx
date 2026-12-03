@@ -32,6 +32,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.measureTime
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -152,6 +153,118 @@ class BackupDeviceShellTest {
 
         assertFailsWith<AssertionError> { runBlocking { otherShell.exec("echo hi") } }
         assertEquals(emptyList<String>(), device.commands)
+    }
+
+    @Test
+    fun execTimesOutWithCommandAndDeviceSerialInMessage() {
+        val shortShell =
+            BackupDeviceShell(device.session, FAKE_SERIAL, defaultCommandTimeout = 100.milliseconds)
+        device.hangOn { it == "pm clear com.example.app" }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking { shortShell.exec("pm clear com.example.app") }
+            }
+
+        assertEquals(
+            "Command 'pm clear com.example.app' on $FAKE_SERIAL timed out after 100ms",
+            e.message,
+        )
+        assertEquals(emptyList(), device.runningCommands)
+    }
+
+    @Test
+    fun execWithLastLineTimesOutWithCommandAndDeviceSerialInMessage() {
+        val shortShell =
+            BackupDeviceShell(device.session, FAKE_SERIAL, defaultCommandTimeout = 100.milliseconds)
+        device.hangOn { it == "bmgr backupnow @pm@ com.example.app" }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    shortShell.exec("bmgr backupnow @pm@ com.example.app", Regex("done"))
+                }
+            }
+
+        assertEquals(
+            "Command 'bmgr backupnow @pm@ com.example.app' on $FAKE_SERIAL timed out after 100ms",
+            e.message,
+        )
+        assertEquals(emptyList(), device.runningCommands)
+    }
+
+    @Test
+    fun pullFileAndPushFileTimeOutWithPathAndDeviceSerialInMessage() {
+        val shortShell =
+            BackupDeviceShell(device.session, FAKE_SERIAL, defaultCommandTimeout = 100.milliseconds)
+        device.hangOnTransfer { true }
+        val hostFile = tempFolder.newFile("sample.bin").toPath()
+
+        val pullError =
+            assertFailsWith<IOException> {
+                runBlocking { shortShell.pullFile("/data/local/tmp/out.json", hostFile) }
+            }
+        assertEquals(
+            "Command 'pull /data/local/tmp/out.json' on $FAKE_SERIAL timed out after 100ms",
+            pullError.message,
+        )
+
+        val pushError =
+            assertFailsWith<IOException> {
+                runBlocking { shortShell.pushFile(hostFile, "/data/local/tmp/in.json") }
+            }
+        assertEquals(
+            "Command 'push /data/local/tmp/in.json' on $FAKE_SERIAL timed out after 100ms",
+            pushError.message,
+        )
+    }
+
+    @Test
+    fun instrumentUsesCallerSuppliedTimeout() = runBlocking {
+        val shortShell =
+            BackupDeviceShell(device.session, FAKE_SERIAL, defaultCommandTimeout = 50.milliseconds)
+        device.hangOn { it.startsWith("am instrument") }
+
+        val elapsed = measureTime {
+            val e =
+                assertFailsWith<IOException> {
+                    shortShell.instrument(
+                        "com.example.app.test/Runner",
+                        mapOf("actionClass" to "com.example.A"),
+                        timeout = 250.milliseconds,
+                    )
+                }
+            assertTrue(e.message.orEmpty().contains("am instrument -w"), e.message)
+            assertTrue(e.message.orEmpty().contains(FAKE_SERIAL), e.message)
+            assertTrue(e.message.orEmpty().contains("250ms"), e.message)
+        }
+
+        assertTrue(elapsed >= 200.milliseconds, "Timed out too early at $elapsed")
+    }
+
+    @Test
+    fun installPackageUsesInstallTimeoutRatherThanDefaultCommandTimeout() {
+        val shortShell =
+            BackupDeviceShell(
+                device.session,
+                FAKE_SERIAL,
+                defaultCommandTimeout = 50.milliseconds,
+                installTimeout = 250.milliseconds,
+            )
+        device.hangOn { it.startsWith("pm install") }
+        val apk = tempFolder.newFile("app.apk").toPath()
+
+        val elapsed = measureTime {
+            val e =
+                assertFailsWith<IOException> {
+                    runBlocking { shortShell.installPackage(apk, listOf("-r")) }
+                }
+            assertTrue(e.message.orEmpty().contains("pm install -r"), e.message)
+            assertTrue(e.message.orEmpty().contains(FAKE_SERIAL), e.message)
+            assertTrue(e.message.orEmpty().contains("250ms"), e.message)
+        }
+
+        assertTrue(elapsed >= 200.milliseconds, "Timed out too early at $elapsed")
     }
 
     @Test
@@ -479,6 +592,85 @@ class BackupDeviceShellTest {
     }
 
     @Test
+    fun waitForBootCompletedReturnsAtOnceWhenAlreadyBooted() = runBlocking {
+        device.onShell { if (it == "getprop sys.boot_completed") shellOutput("1\n") else null }
+
+        shell.waitForBootCompleted(timeout = 1.seconds, pollInterval = 50.milliseconds)
+
+        assertEquals(listOf("getprop sys.boot_completed"), device.commands)
+    }
+
+    @Test
+    fun waitForBootCompletedPollsUntilPropertyBecomesOne() = runBlocking {
+        var polls = 0
+        device.onShell { command ->
+            if (command == "getprop sys.boot_completed") {
+                when (++polls) {
+                    1 -> shellOutput("\n")
+                    2 -> shellOutput("0\n")
+                    else -> shellOutput("1\n")
+                }
+            } else {
+                null
+            }
+        }
+
+        shell.waitForBootCompleted(timeout = 5.seconds, pollInterval = 20.milliseconds)
+
+        assertEquals(3, polls)
+    }
+
+    @Test
+    fun waitForBootCompletedThrowsWhenDeviceDoesNotFinishBootingInTime() {
+        device.onShell { if (it == "getprop sys.boot_completed") shellOutput("0\n") else null }
+
+        val e =
+            assertFailsWith<IOException> {
+                runBlocking {
+                    shell.waitForBootCompleted(
+                        timeout = 120.milliseconds,
+                        pollInterval = 25.milliseconds,
+                    )
+                }
+            }
+
+        assertEquals(
+            "Device $FAKE_SERIAL did not finish booting (sys.boot_completed != 1) within 120ms",
+            e.message,
+        )
+    }
+
+    @Test
+    fun waitForBootCompletedRespectsTimeoutWhenGetpropHangs() {
+        device.hangOn { it == "getprop sys.boot_completed" }
+        val boundedShell =
+            BackupDeviceShell(device.session, FAKE_SERIAL, defaultCommandTimeout = 5.seconds)
+
+        val (e, elapsed) =
+            run {
+                lateinit var caught: IOException
+                val duration = measureTime {
+                    caught =
+                        assertFailsWith<IOException> {
+                            runBlocking {
+                                boundedShell.waitForBootCompleted(
+                                    timeout = 120.milliseconds,
+                                    pollInterval = 25.milliseconds,
+                                )
+                            }
+                        }
+                }
+                caught to duration
+            }
+
+        assertEquals(
+            "Device $FAKE_SERIAL did not finish booting (sys.boot_completed != 1) within 120ms",
+            e.message,
+        )
+        assertTrue(elapsed < 2.seconds, "Hung for $elapsed instead of timing out near 120ms")
+    }
+
+    @Test
     fun unstopPackageLeavesAPackageThatIsNotStoppedAlone() = runBlocking {
         device.onShell { shellOutput(packageDump(PACKAGE, stopped = false)) }
 
@@ -619,6 +811,121 @@ class BackupDeviceShellTest {
     }
 
     @Test
+    fun grantedRuntimePermissionsReadsOnlyUser0NonOneTimeGrantedPermissions() = runBlocking {
+        val dump =
+            packageDump(
+                PACKAGE,
+                stopped = false,
+                runtimePermissions =
+                    listOf(
+                        "android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SET ]",
+                        "android.permission.CAMERA: granted=false, flags=[ USER_SENSITIVE ]",
+                        "android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ ONE_TIME ]",
+                        "android.permission.READ_CONTACTS: granted=true, flags=[ GRANTED_BY_DEFAULT ]",
+                    ),
+            ) +
+                "\n    User 10: installed=true\n" +
+                "      runtime permissions:\n" +
+                "        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SET ]\n"
+        device.onShell { shellOutput(dump) }
+
+        val granted = shell.grantedRuntimePermissions(PACKAGE)
+
+        assertEquals(
+            listOf(
+                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.READ_CONTACTS",
+            ),
+            granted,
+        )
+        assertEquals(listOf("dumpsys package $PACKAGE"), device.commands)
+    }
+
+    @Test
+    fun grantedRuntimePermissionsReturnsEmptyWhenPackageHasNoneOrIsMissing() = runBlocking {
+        device.onShell { shellOutput(packageDump(PACKAGE, stopped = false)) }
+        assertEquals(emptyList(), shell.grantedRuntimePermissions(PACKAGE))
+
+        device.onShell { shellOutput("Unable to find package: $PACKAGE\n") }
+        assertEquals(emptyList(), shell.grantedRuntimePermissions(PACKAGE))
+    }
+
+    @Test
+    fun grantRuntimePermissionsIsBestEffortPerPermission() = runBlocking {
+        device.onShell { command ->
+            when (command) {
+                "pm grant $PACKAGE android.permission.NON_GRANTABLE" ->
+                    shellOutput(
+                        stderr = "Operation not allowed: java.lang.SecurityException\n",
+                        exitCode = 1,
+                    )
+                "pm grant $PACKAGE android.permission.THROWING" -> throw IOException("transient")
+                else -> shellOutput()
+            }
+        }
+
+        val (_, warnings) =
+            warningsOf {
+                shell.grantRuntimePermissions(
+                    PACKAGE,
+                    listOf(
+                        "android.permission.POST_NOTIFICATIONS",
+                        "android.permission.NON_GRANTABLE",
+                        "android.permission.THROWING",
+                        "android.permission.READ_CONTACTS",
+                    ),
+                )
+            }
+
+        assertEquals(
+            listOf(
+                "pm grant $PACKAGE android.permission.POST_NOTIFICATIONS",
+                "pm grant $PACKAGE android.permission.NON_GRANTABLE",
+                "pm grant $PACKAGE android.permission.THROWING",
+                "pm grant $PACKAGE android.permission.READ_CONTACTS",
+            ),
+            device.commands,
+        )
+        assertEquals(2, warnings.size)
+    }
+
+    @Test
+    fun readAndRestoreTestingFlowSettingsRoundTripsSetAndUnsetValues() = runBlocking {
+        device.onShell { command ->
+            when (command) {
+                "bmgr enabled" -> shellOutput("Backup Manager currently disabled\n")
+                "bmgr list transports" -> shellOutput("    $LOCAL_TRANSPORT\n  * $GMS_TRANSPORT\n")
+                "settings get secure backup_enable_testing_flows" -> shellOutput("0\n")
+                "settings get secure backup_testing_flows_type" -> shellOutput("null\n")
+                else -> null
+            }
+        }
+
+        val snapshot = shell.readTestingFlowSettings()
+        assertEquals(
+            BackupDeviceShell.TestingFlowSettings(
+                bmgrEnabled = false,
+                selectedTransport = GMS_TRANSPORT,
+                enableTestingFlows = BackupDeviceShell.SecureSettingState.Value("0"),
+                testingFlowsType = BackupDeviceShell.SecureSettingState.Unset,
+            ),
+            snapshot,
+        )
+
+        shell.restoreTestingFlowSettings(snapshot)
+
+        assertEquals(
+            listOf(
+                "bmgr transport '$GMS_TRANSPORT'",
+                "settings put secure backup_enable_testing_flows 0",
+                "settings delete secure backup_testing_flows_type",
+                "bmgr enable false",
+            ),
+            device.commands.takeLast(4),
+        )
+    }
+
+    @Test
     fun backupManagerStateTellsWhetherBackupIsEnabledAndTheSelectedTransport() = runBlocking {
         device.onShell { shellOutput(backupDump(enabled = true, GMS_TRANSPORT)) }
         assertEquals(
@@ -716,7 +1023,10 @@ class BackupDeviceShellTest {
 
         shell.clearPackageData("com.example.app")
 
-        assertEquals(listOf("pm clear com.example.app"), device.commands)
+        assertEquals(
+            listOf("am stack list", "am force-stop com.example.app", "pm clear com.example.app"),
+            device.commands,
+        )
     }
 
     @Test
@@ -750,6 +1060,195 @@ class BackupDeviceShellTest {
 
         val e = assertFailsWith<IOException> { runBlocking { shell.clearPackageData(PACKAGE) } }
         assertEquals("Failed to clear app data for $PACKAGE (exit code 1): Failed", e.message)
+    }
+
+    /** A clear that removes no task of the app has nothing to wait for. */
+    @Test
+    fun clearPackageDataReturnsAtOnceWhenTheAppHasNoTask() = runBlocking {
+        onClearedDevice { taskList("com.example.other/com.example.other.MainActivity") }
+
+        shell.clearPackageData(PACKAGE)
+
+        assertEquals(
+            listOf("am stack list", "am force-stop $PACKAGE", "pm clear $PACKAGE"),
+            device.commands,
+        )
+    }
+
+    /**
+     * The device can kill the processes of the app up to a time limit after the clear, also when
+     * the task has left the task list by then, as it has when the clear returns late or when `am
+     * force-stop` already tore the task down.
+     */
+    @Test
+    fun clearPackageDataWaitsOutTheSettleTimeAfterItRemovedATask() = runBlocking {
+        val shell = shellWithTaskRemoval(settleTime = 300.milliseconds, timeout = 5.seconds)
+        var listings = 0
+        onClearedDevice { if (++listings == 1) taskList(TASK) else taskList() }
+
+        val elapsed = measureTime { shell.clearPackageData(PACKAGE) }
+
+        assertEquals(
+            listOf("am stack list", "am force-stop $PACKAGE", "pm clear $PACKAGE", "am stack list"),
+            device.commands,
+        )
+        assertTrue(elapsed >= 300.milliseconds, "Returned after $elapsed")
+    }
+
+    /**
+     * Checking `am stack list` before `am force-stop` ensures force-stopping the app does not
+     * defeat the task-removal settle wait even if force-stop removes the task before `pm clear`.
+     */
+    @Test
+    fun clearPackageDataChecksTasksBeforeForceStopSoTaskRemovalWaitIsNotDefeated() = runBlocking {
+        val shell = shellWithTaskRemoval(settleTime = 200.milliseconds, timeout = 5.seconds)
+        var forceStopped = false
+        device.onShell { command ->
+            when (command) {
+                "am stack list" -> shellOutput(if (!forceStopped) taskList(TASK) else taskList())
+                "am force-stop $PACKAGE" -> {
+                    forceStopped = true
+                    shellOutput()
+                }
+                "pm clear $PACKAGE" -> shellOutput("Success\n")
+                else -> null
+            }
+        }
+
+        val elapsed = measureTime { shell.clearPackageData(PACKAGE) }
+
+        assertEquals(
+            listOf("am stack list", "am force-stop $PACKAGE", "pm clear $PACKAGE", "am stack list"),
+            device.commands,
+        )
+        assertTrue(elapsed >= 200.milliseconds, "Returned after $elapsed")
+    }
+
+    /** The device kills the processes of the app when the last activity of the task is gone. */
+    @Test
+    fun clearPackageDataWaitsUntilTheTaskIsGone() = runBlocking {
+        val shell = shellWithTaskRemoval(settleTime = 1.milliseconds, timeout = 5.seconds)
+        var listings = 0
+        onClearedDevice { if (++listings <= 3) taskList(TASK) else taskList() }
+
+        shell.clearPackageData(PACKAGE)
+
+        assertEquals(4, listings)
+        assertEquals("am stack list", device.commands.last())
+    }
+
+    @Test
+    fun clearPackageDataGivesUpOnATaskThatStays() = runBlocking {
+        val shell = shellWithTaskRemoval(settleTime = 50.milliseconds, timeout = 300.milliseconds)
+        onClearedDevice { taskList(TASK) }
+
+        val (elapsed, warnings) = warningsOf { measureTime { shell.clearPackageData(PACKAGE) } }
+
+        assertTrue(elapsed >= 300.milliseconds, "Returned after $elapsed")
+        assertEquals(
+            listOf("$PACKAGE still has a task 300ms after its data was cleared."),
+            warnings,
+        )
+    }
+
+    /** A clear that fails removes no task. */
+    @Test
+    fun clearPackageDataDoesNotWaitWhenPmClearFails() {
+        device.onShell { command ->
+            if (command == "am stack list") shellOutput(taskList(TASK))
+            else shellOutput(stderr = "Failed\n", exitCode = 1)
+        }
+
+        assertFailsWith<IOException> { runBlocking { shell.clearPackageData(PACKAGE) } }
+
+        assertEquals(
+            listOf("am stack list", "am force-stop $PACKAGE", "pm clear $PACKAGE"),
+            device.commands,
+        )
+    }
+
+    /** A task belongs to the app that started it, whatever is on top of it now. */
+    @Test
+    fun clearPackageDataWaitsForATaskThatTheAppStarted() = runBlocking {
+        val tasksOfTheApp =
+            listOf(
+                TASK,
+                "$PACKAGE/com.example.library.SharedActivity",
+                // A task without an activity is listed with its package alone.
+                PACKAGE,
+                "$TASK bounds=[0,0][1080,2400] userId=0 visible=true topActivity=" +
+                    "ComponentInfo{com.android.permissioncontroller/" +
+                    "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}",
+            )
+        for (task in tasksOfTheApp) {
+            val shell = shellWithTaskRemoval(settleTime = 1.milliseconds, timeout = 5.seconds)
+            var listings = 0
+            onClearedDevice { if (++listings == 1) taskList(task) else taskList() }
+
+            shell.clearPackageData(PACKAGE)
+
+            assertEquals(2, listings, task)
+        }
+    }
+
+    @Test
+    fun clearPackageDataDoesNotWaitForTheTasksOfOtherApps() = runBlocking {
+        var listings = 0
+        onClearedDevice {
+            listings++
+            taskList(
+                "${PACKAGE}2/${PACKAGE}2.MainActivity",
+                "$PACKAGE.debug/$PACKAGE.MainActivity",
+                "com.example/$PACKAGE.MainActivity",
+                "unknown",
+                // An activity of the app on top of the task of another app.
+                "com.example.other/com.example.other.MainActivity bounds=[0,0][1080,2400] " +
+                    "userId=0 visible=true topActivity=ComponentInfo{$TASK}",
+            )
+        }
+
+        shell.clearPackageData(PACKAGE)
+
+        assertEquals(1, listings)
+    }
+
+    @Test
+    fun writeLineReplacesTheFileWithTheLineForTheShellUserOnly() = runBlocking {
+        shell.writeLine("/data/local/tmp/a file", "it's")
+
+        assertEquals(
+            listOf(
+                "umask 077; rm -f -- '/data/local/tmp/a file' && " +
+                    "printf '%s\\n' 'it'\\''s' > '/data/local/tmp/a file'"
+            ),
+            device.commands,
+        )
+    }
+
+    @Test
+    fun writeLineWritesFlagLikeStringsSafely() = runBlocking {
+        shell.writeLine("/data/local/tmp/flag.token", "-n")
+
+        assertEquals(
+            listOf(
+                "umask 077; rm -f -- '/data/local/tmp/flag.token' && " +
+                    "printf '%s\\n' '-n' > '/data/local/tmp/flag.token'"
+            ),
+            device.commands,
+        )
+    }
+
+    @Test
+    fun writeLineThrowsWhenTheFileCannotBeWritten() {
+        device.onShell {
+            shellOutput(stderr = "sh: can't create /x: Read-only file system\n", exitCode = 1)
+        }
+
+        val e = assertFailsWith<IOException> { runBlocking { shell.writeLine("/x", "line") } }
+        assertEquals(
+            "Failed to write /x (exit code 1): sh: can't create /x: Read-only file system",
+            e.message,
+        )
     }
 
     @Test
@@ -1119,6 +1618,70 @@ class BackupDeviceShellTest {
         assertEquals(listOf("adb -s $FAKE_SERIAL shell echo trace"), messages)
     }
 
+    /**
+     * Returns a shell of the device that takes the device to be done with a removed task
+     * [settleTime] after a data clear, and waits for the task to go until [timeout] after it.
+     */
+    private fun shellWithTaskRemoval(
+        settleTime: kotlin.time.Duration,
+        timeout: kotlin.time.Duration,
+    ) = BackupDeviceShell(device.session, FAKE_SERIAL, settleTime, timeout)
+
+    /** Answers `pm clear` with success, and each `am stack list` with what [taskList] returns. */
+    private fun onClearedDevice(taskList: () -> String) {
+        device.onShell { command ->
+            when {
+                command.startsWith("pm clear ") -> shellOutput("Success\n")
+                command == "am stack list" -> shellOutput(taskList())
+                else -> null
+            }
+        }
+    }
+
+    /**
+     * Returns what `am stack list` prints, in the form of an API 34 device, for the task of the
+     * launcher and a task for each of [tasks]: the activity or the package that started the task,
+     * and optionally the rest of its line.
+     */
+    private fun taskList(vararg tasks: String): String {
+        val launcher = "com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher"
+        return (listOf(launcher) + tasks)
+            .mapIndexed { index, task ->
+                val id = index + 1
+                val line =
+                    if (task.contains(' ')) task
+                    else "$task bounds=[0,0][1080,2400] userId=0 visible=false"
+                "RootTask id=$id bounds=[0,0][1080,2400] displayId=0 userId=0\n" +
+                    " configuration={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h914dp 420dpi " +
+                    "nrml long port finger qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - " +
+                    "1080, 2400) mWindowingMode=fullscreen} s.36}\n" +
+                    "  taskId=$id: $line\n"
+            }
+            .joinToString("\n")
+    }
+
+    /** Runs [block], and returns its result with the warnings that the shell logged in it. */
+    private inline fun <T> warningsOf(block: () -> T): Pair<T, List<String>> {
+        val logger = Logger.getLogger(BackupDeviceShell::class.java.name)
+        val warnings = mutableListOf<String>()
+        val handler =
+            object : Handler() {
+                override fun publish(record: LogRecord) {
+                    if (record.level == Level.WARNING) warnings += record.message.orEmpty()
+                }
+
+                override fun flush() {}
+
+                override fun close() {}
+            }
+        logger.addHandler(handler)
+        try {
+            return block() to warnings
+        } finally {
+            logger.removeHandler(handler)
+        }
+    }
+
     /** Answers `date +%s` with [epochSeconds] and logcat dumps with [logcat]. */
     private fun onDeviceClock(
         epochSeconds: Long = DEVICE_EPOCH_SECONDS,
@@ -1208,6 +1771,9 @@ class BackupDeviceShellTest {
 
     private companion object {
         const val PACKAGE = "com.example.app"
+
+        /** The task of [PACKAGE] as `am stack list` names it: by the activity that started it. */
+        const val TASK = "$PACKAGE/$PACKAGE.MainActivity"
         val STAGED_APK = Regex("""/data/local/tmp/backup_test_[0-9a-f-]{36}\.apk""")
         const val RESOLVE_OUTPUT_PREFIX =
             "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n"

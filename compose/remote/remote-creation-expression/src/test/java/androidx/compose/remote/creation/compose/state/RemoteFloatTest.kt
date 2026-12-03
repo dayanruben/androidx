@@ -1338,15 +1338,25 @@ class RemoteFloatTest {
     }
 
     @Test
-    fun peepholeOptimization_notPossible() {
-        val expr = (time * 10f) + 2f
-
-        val ops = getOperationsStrings(expr)
-        assertThat(ops)
+    fun peepholeOptimization_madLoweringAndNonFoldable() {
+        val madExpr = (time * 10f) + 2f
+        val madOps = getOperationsStrings(madExpr)
+        assertThat(madOps)
             .containsExactly(
                 "VariableName[43] = \"USER:time\" type=1",
                 "FloatConstant[43] = 100.0",
-                "FloatExpression[44] = ([43] 10.0 * 2.0 + )",
+                "FloatExpression[44] = ([43] 10.0 2.0 mad )",
+            )
+            .inOrder()
+
+        creationState = testCreationState()
+        val nonFoldable = (time + 10f) * 2f
+        val nonFoldableOps = getOperationsStrings(nonFoldable)
+        assertThat(nonFoldableOps)
+            .containsExactly(
+                "VariableName[43] = \"USER:time\" type=1",
+                "FloatConstant[43] = 100.0",
+                "FloatExpression[44] = ([43] 10.0 + 2.0 * )",
             )
             .inOrder()
     }
@@ -2067,15 +2077,17 @@ class RemoteFloatTest {
     @Test
     fun toString_function_abs() {
         val x = createNamedRemoteFloat("x", 10f)
-        assertThat(abs(-x).toString()).isEqualTo("abs(-user:x)")
+        assertThat(abs(x).toString()).isEqualTo("abs(user:x)")
+        assertThat(abs(-x).toString()).isEqualTo("abs(user:x)")
     }
 
     @Test
     fun toString_arithmetic_compound() {
         val x = createNamedRemoteFloat("x", 10f)
         val c = RemoteFloat(45.5f)
-        val expr = (x + c) * abs(-x)
-        assertThat(expr.toString()).isEqualTo("(user:x + 45.5) * abs(-user:x)")
+        val expr = (x + c) * abs(x)
+        assertThat(expr.toString()).isEqualTo("(user:x + 45.5) * abs(user:x)")
+        assertThat(sin(-x).toString()).isEqualTo("sin(-user:x)")
     }
 
     @Test
