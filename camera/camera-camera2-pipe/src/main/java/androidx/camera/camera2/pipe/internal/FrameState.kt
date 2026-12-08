@@ -42,6 +42,7 @@ import kotlinx.atomicfu.AtomicInt
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.updateAndGet
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 
 /**
@@ -54,6 +55,7 @@ internal class FrameState(
     val frameTimestamp: CameraTimestamp,
     imageStreams: Set<CameraStream>,
     val concurrentImageStreams: Set<StreamId>?,
+    private val listenerScope: CoroutineScope,
 ) {
     val frameId = nextFrameId()
     val frameInfoOutput: FrameInfoOutput = FrameInfoOutput()
@@ -120,7 +122,7 @@ internal class FrameState(
     private val listenerStates = CopyOnWriteArrayList<ListenerState>()
 
     fun addListener(listener: Frame.Listener) {
-        val listenerState = ListenerState(listener)
+        val listenerState = ListenerState(listener, frameNumber, frameTimestamp, listenerScope)
         listenerStates.add(listenerState)
 
         val currentFrameState = state.value
@@ -128,12 +130,10 @@ internal class FrameState(
         // Listeners can be added during any Frame state. We want to trigger the callbacks that were
         // already triggered before the listener is added.
         when (currentFrameState) {
-            STARTED -> listenerState.invokeOnStarted(frameNumber, frameTimestamp)
-            FRAME_INFO_COMPLETE ->
-                listenerState.invokeOnFrameInfoAvailable(frameNumber, frameTimestamp)
-            STREAM_RESULTS_COMPLETE ->
-                listenerState.invokeOnImagesAvailable(frameNumber, frameTimestamp)
-            COMPLETE -> listenerState.invokeOnFrameComplete(frameNumber, frameTimestamp)
+            STARTED -> listenerState.invokeOnStarted()
+            FRAME_INFO_COMPLETE -> listenerState.invokeOnFrameInfoAvailable()
+            STREAM_RESULTS_COMPLETE -> listenerState.invokeOnImagesAvailable()
+            COMPLETE -> listenerState.invokeOnFrameComplete()
         }
     }
 
@@ -150,7 +150,7 @@ internal class FrameState(
         }
 
         for (listenerState in listenerStates) {
-            listenerState.invokeOnFrameInfoAvailable(frameNumber, frameTimestamp)
+            listenerState.invokeOnFrameInfoAvailable()
         }
 
         if (state == COMPLETE) {
@@ -174,7 +174,7 @@ internal class FrameState(
         }
 
         for (listenerState in listenerStates) {
-            listenerState.invokeOnImagesAvailable(frameNumber, frameTimestamp)
+            listenerState.invokeOnImagesAvailable()
         }
 
         if (state == COMPLETE) {
@@ -184,7 +184,7 @@ internal class FrameState(
 
     private fun invokeOnFrameComplete() {
         for (listenerState in listenerStates) {
-            listenerState.invokeOnFrameComplete(frameNumber, frameTimestamp)
+            listenerState.invokeOnFrameComplete()
         }
     }
 

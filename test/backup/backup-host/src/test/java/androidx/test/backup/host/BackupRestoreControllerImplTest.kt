@@ -24,8 +24,12 @@ import com.android.backup.BackupService
 import com.android.backup.BackupType
 import com.android.backup.ErrorCode
 import java.io.IOException
+import java.net.URI
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.time.Duration
 import java.time.Instant
 import java.util.Collections
@@ -61,6 +65,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -789,12 +794,87 @@ class BackupRestoreControllerImplTest {
             listOf(
                 "input keyevent KEYCODE_WAKEUP",
                 "wm dismiss-keyguard",
+                "dumpsys window",
                 "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $PACKAGE",
                 "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
                     "-n '$PACKAGE/$PACKAGE.MainActivity'",
             ),
             device.commands,
         )
+    }
+
+    @Test
+    fun launchAppWarnsWhenKeyguardRemainsShowingWithoutFailing() = runBlocking {
+        device.onShell { command ->
+            when {
+                command == "dumpsys window" -> shellOutput("    isKeyguardShowing=true\n")
+                command.contains("resolve-activity") ->
+                    shellOutput("priority=0 isDefault=true\n$PACKAGE/$PACKAGE.MainActivity\n")
+                else -> shellOutput()
+            }
+        }
+        val warnings = mutableListOf<String>()
+        val logger =
+            java.util.logging.Logger.getLogger(BackupRestoreControllerImpl::class.java.name)
+        val handler =
+            object : java.util.logging.Handler() {
+                override fun publish(record: java.util.logging.LogRecord) {
+                    if (record.level == java.util.logging.Level.WARNING) {
+                        warnings += record.message.orEmpty()
+                    }
+                }
+
+                override fun flush() {}
+
+                override fun close() {}
+            }
+        logger.addHandler(handler)
+        try {
+            controller.launchApp()
+        } finally {
+            logger.removeHandler(handler)
+        }
+
+        assertTrue(device.commands.any { it.startsWith("am start -W ") })
+        assertTrue(
+            warnings.any { "Keyguard is still showing" in it && FAKE_SERIAL in it },
+            "Expected keyguard warning, got: $warnings",
+        )
+    }
+
+    @Test
+    fun launchAppDoesNotWarnWhenKeyguardIsDismissed() = runBlocking {
+        device.onShell { command ->
+            when {
+                command == "dumpsys window" -> shellOutput("    isKeyguardShowing=false\n")
+                command.contains("resolve-activity") ->
+                    shellOutput("priority=0 isDefault=true\n$PACKAGE/$PACKAGE.MainActivity\n")
+                else -> shellOutput()
+            }
+        }
+        val warnings = mutableListOf<String>()
+        val logger =
+            java.util.logging.Logger.getLogger(BackupRestoreControllerImpl::class.java.name)
+        val handler =
+            object : java.util.logging.Handler() {
+                override fun publish(record: java.util.logging.LogRecord) {
+                    if (record.level == java.util.logging.Level.WARNING) {
+                        warnings += record.message.orEmpty()
+                    }
+                }
+
+                override fun flush() {}
+
+                override fun close() {}
+            }
+        logger.addHandler(handler)
+        try {
+            controller.launchApp()
+        } finally {
+            logger.removeHandler(handler)
+        }
+
+        assertTrue(warnings.none { "Keyguard" in it }, "Unexpected keyguard warning: $warnings")
     }
 
     @Test
@@ -1777,16 +1857,63 @@ class BackupRestoreControllerImplTest {
         assertEquals(BackupErrorCode.GMSCORE_OUTDATED_OR_MISSING, e.errorCode)
     }
 
-    /** Android 16 (API level 36.0) restores with any version of Google Play services. */
+    /** Android 15 (API level 35) restores without probing the minor SDK or Play services. */
     @Test
-    fun performRestoreDoesNotCheckTheGooglePlayServicesVersionOnApi36() = runBlocking {
-        val controller = controllerOnApi(36)
+    fun performRestoreDoesNotCheckTheGooglePlayServicesVersionOnApi35() = runBlocking {
+        val controller = controllerOnApi(35)
+        var serviceRestores = 0
+        onServiceRestore = { serviceRestores++ }
         device.onShell(gmsAnswers(gmsVersionCode = 263238038))
         val archive = tempFolder.newFile("backup_cloud_encrypted_device.zip").toPath()
 
         assertSame(controller, controller.performRestore(archive))
-        assertTrue(device.commands.contains("getprop ro.build.version.sdk_minor"))
+        assertEquals(1, serviceRestores)
+        assertTrue(device.commands.none { it == "getprop ro.build.version.sdk_minor" })
         assertTrue(device.commands.none { it.startsWith("pm list packages") }, "${device.commands}")
+    }
+
+    /** Android 16 (API level 36.0) restores with any version of Google Play services. */
+    @Test
+    fun performRestoreDoesNotCheckTheGooglePlayServicesVersionOnApi36() = runBlocking {
+        for (sdkMinor in listOf("", "0")) {
+            val controller = controllerOnApi(36)
+            var serviceRestores = 0
+            onServiceRestore = { serviceRestores++ }
+            device.onShell(gmsAnswers(gmsVersionCode = 263238038, sdkMinor = sdkMinor))
+            val archive =
+                tempFolder
+                    .newFile("backup_cloud_encrypted_api36_${sdkMinor.ifEmpty { "unset" }}.zip")
+                    .toPath()
+            val before = device.commands.size
+
+            assertSame(controller, controller.performRestore(archive))
+            val iterCommands = device.commands.drop(before)
+            assertEquals(1, serviceRestores, "sdk_minor='$sdkMinor'")
+            assertTrue(
+                iterCommands.contains("getprop ro.build.version.sdk_minor"),
+                "sdk_minor='$sdkMinor': $iterCommands",
+            )
+            assertTrue(
+                iterCommands.none { it.startsWith("pm list packages") },
+                "sdk_minor='$sdkMinor': $iterCommands",
+            )
+        }
+    }
+
+    @Test
+    fun performRestoreGoesAheadWhenGooglePlayServicesIsRecentEnoughOnApi36Point1() = runBlocking {
+        val controller = controllerOnApi(36)
+        var serviceRestores = 0
+        onServiceRestore = { serviceRestores++ }
+        device.onShell(gmsAnswers(gmsVersionCode = 263330038, sdkMinor = "1"))
+        val archive = tempFolder.newFile("backup_cloud_encrypted_device.zip").toPath()
+
+        assertSame(controller, controller.performRestore(archive))
+        assertEquals(1, serviceRestores)
+        assertTrue(device.commands.contains("getprop ro.build.version.sdk_minor"))
+        assertTrue(
+            device.commands.contains("pm list packages --show-versioncode com.google.android.gms")
+        )
     }
 
     @Test
@@ -3949,6 +4076,94 @@ class BackupRestoreControllerImplTest {
 
         assertFailure(BackupExecutionStage.SEEDING, BackupErrorCode.SEEDING_FAILED)
         assertEquals("FAILURE", publishedMetrics[BackupReportKeys.STATUS])
+    }
+
+    @Test
+    fun performBackupRestrictsPlayServicesArchivePermissionsToOwnerOnly() = runBlocking {
+        Assume.assumeTrue("posix" in FileSystems.getDefault().supportedFileAttributeViews())
+        onHealthyDevice()
+        val worldReadable = PosixFilePermissions.fromString("rw-r--r--")
+        val ownerOnly = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+        onServiceBackup = { path ->
+            writeServiceArchive(
+                path,
+                appBackup = "app".toByteArray(),
+                authBackup = "secret-key".toByteArray(),
+            )
+            Files.setPosixFilePermissions(path, worldReadable)
+        }
+
+        for (mode in
+            listOf(
+                BackupTransportMode.DEVICE_TO_DEVICE,
+                BackupTransportMode.CLOUD_ENCRYPTED,
+                BackupTransportMode.CLOUD_UNENCRYPTED,
+            )) {
+            val backupPath = controller.performBackup(mode, outputDir())
+            assertEquals(
+                ownerOnly,
+                Files.getPosixFilePermissions(backupPath),
+                "Expected 0600 permissions for $mode backup archive",
+            )
+        }
+
+        // Also verify CLOUD_UNENCRYPTED when no auth_backup is present (no clearAuthBackupData
+        // rewrite), directly exercising restrictArchivePermissions on the archive.
+        onServiceBackup = { path ->
+            writeServiceArchive(path, appBackup = "app".toByteArray(), authBackup = null)
+            Files.setPosixFilePermissions(path, worldReadable)
+        }
+        val cloudNoAuthPath =
+            controller.performBackup(BackupTransportMode.CLOUD_UNENCRYPTED, outputDir())
+        assertEquals(
+            ownerOnly,
+            Files.getPosixFilePermissions(cloudNoAuthPath),
+            "Expected 0600 permissions for CLOUD_UNENCRYPTED archive without auth_backup",
+        )
+
+        // D2D auth_backup-only (WithoutAppData) archives also receive 0600 permissions.
+        onServiceBackup = { path ->
+            writeServiceArchive(
+                path,
+                appBackup = "app".toByteArray(),
+                authBackup = "secret-key".toByteArray(),
+            )
+            Files.setPosixFilePermissions(path, worldReadable)
+        }
+        backupServiceResult = BackupResult.WithoutAppData
+        val authOnlyPath =
+            controller.performBackup(BackupTransportMode.DEVICE_TO_DEVICE, outputDir())
+        assertEquals(
+            ownerOnly,
+            Files.getPosixFilePermissions(authOnlyPath),
+            "Expected 0600 permissions for WithoutAppData auth_backup archive",
+        )
+    }
+
+    @Test
+    fun restrictArchivePermissionsIgnoresRealNonPosixZipFilesystem() {
+        val zipPath = tempFolder.root.toPath().resolve("non-posix.zip")
+        val zipUri = URI.create("jar:${zipPath.toUri()}")
+        FileSystems.newFileSystem(zipUri, mapOf("create" to "true")).use { zipFs ->
+            val entry = zipFs.getPath("/archive.zip")
+            Files.write(entry, "archive-bytes".toByteArray())
+            assertTrue(Files.exists(entry))
+            assertFailsWith<UnsupportedOperationException> {
+                Files.setPosixFilePermissions(
+                    entry,
+                    setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                )
+            }
+
+            restrictArchivePermissions(entry)
+
+            assertEquals("archive-bytes", Files.readAllBytes(entry).decodeToString())
+        }
+
+        // Non-existent path is a no-op.
+        val missing = tempFolder.root.toPath().resolve("does-not-exist.zip")
+        restrictArchivePermissions(missing)
+        assertFalse(Files.exists(missing))
     }
 
     /**

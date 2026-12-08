@@ -29,7 +29,7 @@ ASYNCLAYOUTINFLATER = "1.1.0"
 
 AUTOFILL = "1.4.0-alpha01"
 
-BENCHMARK = "1.6.0-alpha03"
+BENCHMARK = "1.6.0-alpha04"
 
 BIOMETRIC = "1.4.0-rc01"
 
@@ -57,7 +57,7 @@ COMPOSE = "1.14.0-alpha03"
 
 COMPOSE_MARKUPTEXT = "1.0.0-alpha01"
 
-COMPOSE_MATERIAL3 = "1.6.0-alpha02"
+COMPOSE_MATERIAL3 = "1.6.0-alpha03"
 
 COMPOSE_MATERIAL3_A2UI_QUARANTINE = "1.0.0-alpha03"
 
@@ -85,7 +85,7 @@ CORE_ANIMATION = "1.0.0"
 
 CORE_ANIMATION_TESTING = "1.0.0"
 
-CORE_LOCATIONBUTTON = "1.0.0-alpha01"
+CORE_LOCATIONBUTTON = "1.0.0-alpha02"
 
 CORE_APPDIGEST = "1.0.0-alpha01"
 
@@ -151,7 +151,7 @@ FRAGMENT = "1.10.0-alpha01"
 
 GLANCE = "1.3.0-alpha02"
 
-GLANCE_ADAPTIVE = "1.0.0-alpha06"
+GLANCE_ADAPTIVE = "1.0.0-alpha07"
 
 GLANCE_WEAR = "1.0.0-alpha25"
 
@@ -301,7 +301,7 @@ TEST_BACKUP = "1.0.0-alpha06"
 
 TEXT = "1.0.0-rc01"
 
-TRACING = "2.1.0-alpha01"
+TRACING = "2.1.0-alpha02"
 
 TRACING_DRIVER = "1.0.0-alpha01"
 
@@ -359,7 +359,7 @@ WEBGPU = "1.0.0-alpha06"
 
 WEBKIT = "1.19.0-alpha03"
 
-WINDOW = "1.6.0-alpha05"
+WINDOW = "1.6.0-alpha06"
 
 WINDOW_EXTENSIONS = "1.6.0-alpha01"
 

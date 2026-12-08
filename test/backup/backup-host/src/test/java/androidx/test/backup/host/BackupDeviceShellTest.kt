@@ -842,6 +842,78 @@ class BackupDeviceShellTest {
     }
 
     @Test
+    fun grantedRuntimePermissionsReadsAcrossOverlayPathsBlankLineAndIgnoresHiddenSystemPackages() =
+        runBlocking {
+            val dump =
+                "Packages:\n" +
+                    "  Package [$PACKAGE] (8754e51):\n" +
+                    "    appId=10237\n" +
+                    "    pkg=Package{579a02f $PACKAGE}\n" +
+                    "\n" +
+                    "    developerVerificationStatus=DeveloperVerificationStatusInternal { " +
+                    "internalStatus = STATUS_UNKNOWN, appMetadataVerificationStatus = 0, " +
+                    "liteVerification = false }\n" +
+                    "    install permissions:\n" +
+                    "      android.permission.INTERNET: granted=true\n" +
+                    "    User 0: ceDataInode=557470 deDataInode=393766 pccCeDataInode=0 " +
+                    "pccDeDataInode=0 installed=true hidden=false suspended=false " +
+                    "appLockEnabled=false distractionFlags=0 stopped=false notLaunched=false " +
+                    "enabled=0 instant=false virtual=false quarantined=false\n" +
+                    "      installReason=0\n" +
+                    "      overlay paths:\n" +
+                    "        /product/overlay/NavigationBarModeGestural/" +
+                    "NavigationBarModeGesturalOverlay.apk\n" +
+                    "      legacy overlay paths:\n" +
+                    "        /product/overlay/NavigationBarModeGestural/" +
+                    "NavigationBarModeGesturalOverlay.apk\n" +
+                    "      gids=[3003]\n" +
+                    "      runtime permissions:\n" +
+                    "        android.permission.POST_NOTIFICATIONS: granted=true, " +
+                    "flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]\n" +
+                    "        android.permission.ACCESS_FINE_LOCATION: granted=true, " +
+                    "flags=[ USER_SET|ONE_TIME ]\n" +
+                    "        android.permission.CAMERA: granted=true, flags=[ USER_SET ]\n" +
+                    "      enabledComponents:\n" +
+                    "        $PACKAGE.MainReceiver\n" +
+                    "\n" +
+                    "Hidden system packages:\n" +
+                    "  Package [$PACKAGE] (4f1d0c2):\n" +
+                    "    appId=10237\n" +
+                    "    User 0: ceDataInode=10010 deDataInode=10011 installed=true hidden=false " +
+                    "suspended=false distractionFlags=0 stopped=true notLaunched=false enabled=0 " +
+                    "instant=false virtual=false quarantined=false\n" +
+                    "      runtime permissions:\n" +
+                    "        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SET ]\n"
+            device.onShell { shellOutput(dump) }
+
+            assertEquals(
+                listOf("android.permission.POST_NOTIFICATIONS", "android.permission.CAMERA"),
+                shell.grantedRuntimePermissions(PACKAGE),
+            )
+
+            // When Packages: has no runtime permissions block, Hidden system packages: must not
+            // leak into the parsed result.
+            val withoutActivePermissions =
+                "Packages:\n" +
+                    "  Package [$PACKAGE] (8754e51):\n" +
+                    "    appId=10237\n" +
+                    "    User 0: ceDataInode=557470 deDataInode=393766 installed=true " +
+                    "stopped=false notLaunched=false enabled=0\n" +
+                    "      gids=[3003]\n" +
+                    "\n" +
+                    "Hidden system packages:\n" +
+                    "  Package [$PACKAGE] (4f1d0c2):\n" +
+                    "    appId=10237\n" +
+                    "    User 0: ceDataInode=10010 deDataInode=10011 installed=true " +
+                    "stopped=true notLaunched=false enabled=0\n" +
+                    "      runtime permissions:\n" +
+                    "        android.permission.RECORD_AUDIO: granted=true, flags=[ USER_SET ]\n"
+            device.onShell { shellOutput(withoutActivePermissions) }
+
+            assertEquals(emptyList(), shell.grantedRuntimePermissions(PACKAGE))
+        }
+
+    @Test
     fun grantedRuntimePermissionsReturnsEmptyWhenPackageHasNoneOrIsMissing() = runBlocking {
         device.onShell { shellOutput(packageDump(PACKAGE, stopped = false)) }
         assertEquals(emptyList(), shell.grantedRuntimePermissions(PACKAGE))
@@ -947,16 +1019,22 @@ class BackupDeviceShellTest {
         val dumps =
             listOf(
                 // Android 12 and 13 don't tell whether the framework schedules backups.
-                android14.replace("Framework scheduling is enabled\n", ""),
-                android14,
+                android14.replace("Framework scheduling is enabled\n", "") to true,
+                android14 to true,
                 // Android 14 QPR3 and higher end the state of a user with its monitor events.
-                android14 + "NO BACKUP MANAGER MONITOR EVENTS\n",
+                (android14 + "NO BACKUP MANAGER MONITOR EVENTS\n") to true,
+                // Uninitialized or disabled device states vary the setup/pending-init clauses.
+                backupDump(enabled = false, GMS_TRANSPORT)
+                    .replace(
+                        "setup complete / not pending init",
+                        "not setup complete / pending init",
+                    ) to false,
             )
-        for (dump in dumps) {
+        for ((dump, expectedEnabled) in dumps) {
             device.onShell { shellOutput(dump) }
 
             assertEquals(
-                BackupDeviceShell.BackupManagerState(isEnabled = true, GMS_TRANSPORT),
+                BackupDeviceShell.BackupManagerState(isEnabled = expectedEnabled, GMS_TRANSPORT),
                 shell.backupManagerState(),
                 dump,
             )
@@ -1015,6 +1093,350 @@ class BackupDeviceShellTest {
 
             assertNull(shell.backupManagerState(), output)
         }
+    }
+
+    @Test
+    fun currentUserParsesForegroundUserId() = runBlocking {
+        device.onShell { shellOutput("0\n") }
+        assertEquals(0, shell.currentUser())
+
+        device.onShell { shellOutput("10\r\n") }
+        assertEquals(10, shell.currentUser())
+
+        assertEquals(listOf("am get-current-user", "am get-current-user"), device.commands)
+    }
+
+    @Test
+    fun currentUserReturnsNullOnErrorOrUnexpectedOutput() = runBlocking {
+        val outputs =
+            listOf(
+                shellOutput(""),
+                shellOutput("-1\n"),
+                shellOutput("Error: unknown user\n"),
+                shellOutput("0\n", exitCode = 1),
+            )
+        for (out in outputs) {
+            device.onShell { out }
+            assertNull(shell.currentUser(), "$out")
+        }
+    }
+
+    @Test
+    fun userStateParsesStartedUserLifecycleStates() = runBlocking {
+        device.onShell { shellOutput("BOOTING\n") }
+        assertEquals(BackupDeviceShell.USER_STATE_BOOTING, shell.userState(0))
+
+        device.onShell { shellOutput("RUNNING_UNLOCKED\n") }
+        assertEquals(BackupDeviceShell.USER_STATE_RUNNING_UNLOCKED, shell.userState(0))
+
+        device.onShell { shellOutput("RUNNING_LOCKED\n") }
+        assertEquals(BackupDeviceShell.USER_STATE_RUNNING_LOCKED, shell.userState(0))
+
+        device.onShell { shellOutput("User 0 is running: RUNNING_UNLOCKING\n") }
+        assertEquals(BackupDeviceShell.USER_STATE_RUNNING_UNLOCKING, shell.userState(0))
+
+        assertEquals(
+            listOf(
+                "am get-started-user-state 0",
+                "am get-started-user-state 0",
+                "am get-started-user-state 0",
+                "am get-started-user-state 0",
+            ),
+            device.commands,
+        )
+    }
+
+    @Test
+    fun userStateReturnsNullWhenNotStartedOrUnreadable(): Unit = runBlocking {
+        val outputs =
+            listOf(
+                shellOutput(""),
+                shellOutput("User is not started: 0\n"),
+                shellOutput("RUNNING_LOCKED\n", exitCode = 1),
+            )
+        for (out in outputs) {
+            device.onShell { out }
+            assertNull(shell.userState(0), "$out")
+        }
+        assertFailsWith<IllegalArgumentException> { runBlocking { shell.userState(-1) } }
+    }
+
+    @Test
+    fun waitForUserUnlockedPollsTransientLockedStatesUntilUnlocked() = runBlocking {
+        var polls = 0
+        device.onShell { cmd ->
+            if (cmd == "am get-started-user-state 0") {
+                when (++polls) {
+                    1 -> shellOutput("BOOTING\n")
+                    2 -> shellOutput("RUNNING_LOCKED\n")
+                    3 -> shellOutput("RUNNING_UNLOCKING\n")
+                    else -> shellOutput("RUNNING_UNLOCKED\n")
+                }
+            } else {
+                null
+            }
+        }
+
+        val state =
+            shell.waitForUserUnlocked(
+                userId = 0,
+                timeout = 5.seconds,
+                pollInterval = 15.milliseconds,
+            )
+
+        assertEquals(BackupDeviceShell.USER_STATE_RUNNING_UNLOCKED, state)
+        assertEquals(4, polls)
+    }
+
+    @Test
+    fun waitForUserUnlockedReturnsImmediatelyWhenUnlockedOrNull(): Unit = runBlocking {
+        device.onShell { shellOutput("RUNNING_UNLOCKED\n") }
+        assertEquals(
+            BackupDeviceShell.USER_STATE_RUNNING_UNLOCKED,
+            shell.waitForUserUnlocked(userId = 0, timeout = 5.seconds, pollInterval = 1.seconds),
+        )
+        assertEquals(listOf("am get-started-user-state 0"), device.commands)
+
+        device.onShell { shellOutput("User is not started: 0\n") }
+        assertNull(
+            shell.waitForUserUnlocked(userId = 0, timeout = 5.seconds, pollInterval = 1.seconds)
+        )
+        assertEquals(2, device.commands.size)
+
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking { shell.waitForUserUnlocked(userId = -1) }
+        }
+    }
+
+    @Test
+    fun waitForUserUnlockedReturnsLastLockedStateOnTimeoutAndHangingPoll() = runBlocking {
+        device.onShell {
+            if (it == "am get-started-user-state 0") shellOutput("RUNNING_LOCKED\n") else null
+        }
+
+        val timedOutState =
+            shell.waitForUserUnlocked(
+                userId = 0,
+                timeout = 120.milliseconds,
+                pollInterval = 25.milliseconds,
+            )
+        assertEquals(BackupDeviceShell.USER_STATE_RUNNING_LOCKED, timedOutState)
+
+        var polls = 0
+        device.onShell { cmd ->
+            if (cmd == "am get-started-user-state 0") {
+                polls++
+                shellOutput("RUNNING_UNLOCKING\n")
+            } else {
+                null
+            }
+        }
+        device.hangOn { it == "am get-started-user-state 0" && polls >= 1 }
+        val boundedShell =
+            BackupDeviceShell(device.session, FAKE_SERIAL, defaultCommandTimeout = 5.seconds)
+
+        var hungState: String? = null
+        val elapsed = measureTime {
+            hungState =
+                boundedShell.waitForUserUnlocked(
+                    userId = 0,
+                    timeout = 120.milliseconds,
+                    pollInterval = 20.milliseconds,
+                )
+        }
+        assertEquals(BackupDeviceShell.USER_STATE_RUNNING_UNLOCKING, hungState)
+        assertTrue(elapsed < 2.seconds, "Hung for $elapsed instead of timing out near 120ms")
+    }
+
+    @Test
+    fun isKeyguardShowingParsesDisplayPolicyAndDelegateFallback() = runBlocking {
+        device.onShell {
+            shellOutput("    mNotificationShade=Window{...}\n    isKeyguardShowing=true\n")
+        }
+        assertEquals(true, shell.isKeyguardShowing())
+
+        device.onShell { shellOutput("    isKeyguardShowing=false\n") }
+        assertEquals(false, shell.isKeyguardShowing())
+
+        device.onShell {
+            shellOutput(
+                "    KeyguardServiceDelegate\n" + "      showing=true\n" + "      secure=true\n"
+            )
+        }
+        assertEquals(true, shell.isKeyguardShowing())
+
+        // Does not bleed past the KeyguardServiceDelegate block into another section.
+        device.onShell {
+            shellOutput(
+                "    KeyguardServiceDelegate\n" +
+                    "      secure=false\n" +
+                    "    OtherSection\n" +
+                    "      showing=true\n"
+            )
+        }
+        assertNull(shell.isKeyguardShowing())
+
+        device.onShell { shellOutput("    isKeyguardShowing=true\n", exitCode = 1) }
+        assertNull(shell.isKeyguardShowing())
+
+        assertTrue(device.commands.all { it == "dumpsys window" })
+    }
+
+    @Test
+    fun isKeyguardShowingFallbackHandlesBlankLinesWithoutBleedingIntoOtherSections() = runBlocking {
+        device.onShell {
+            shellOutput(
+                "    KeyguardServiceDelegate\n" +
+                    "\n" +
+                    "      secure=true\n" +
+                    "\n" +
+                    "      showing=true\n"
+            )
+        }
+        assertEquals(true, shell.isKeyguardShowing())
+
+        device.onShell {
+            shellOutput(
+                "    KeyguardServiceDelegate\n" +
+                    "      secure=false\n" +
+                    "\n" +
+                    "    OtherSection\n" +
+                    "      showing=true\n"
+            )
+        }
+        assertNull(shell.isKeyguardShowing())
+    }
+
+    @Test
+    fun hasGoogleAccountReadsCheckinForUser0Only() = runBlocking {
+        device.onShell {
+            shellOutput(
+                "User UserInfo{0:Owner:c13}:\n" + "  com.google,1\n" + "  com.example.other,2\n"
+            )
+        }
+        assertEquals(true, shell.hasGoogleAccount())
+
+        // Unindented checkin output is also parsed within User 0's block.
+        device.onShell {
+            shellOutput("User UserInfo{0:Owner:c13}:\n" + "com.google,2\n")
+        }
+        assertEquals(true, shell.hasGoogleAccount())
+
+        // Secondary user's Google account and non-com.google prefix types must not match user 0.
+        device.onShell {
+            shellOutput(
+                "User UserInfo{0:Owner:c13}:\n" +
+                    "  com.google.android.gm.legacyimap,1\n" +
+                    "  com.google,0\n" +
+                    "\n" +
+                    "User UserInfo{10:Secondary:10}:\n" +
+                    "  com.google,1\n"
+            )
+        }
+        assertEquals(false, shell.hasGoogleAccount())
+
+        // Fallback non-checkin format still detects Account entries without matching
+        // authenticators.
+        device.onShell {
+            shellOutput(
+                "User UserInfo{0:Owner:c13}:\n" +
+                    "  Accounts: 1\n" +
+                    "    Account {name=hidden@example.com, type=com.google}\n"
+            )
+        }
+        assertEquals(true, shell.hasGoogleAccount())
+
+        device.onShell {
+            shellOutput(
+                "User UserInfo{0:Owner:c13}:\n" +
+                    "  Accounts: 0\n" +
+                    "  RegisteredServicesCache: 1 services\n" +
+                    "    ServiceInfo: AuthenticatorDescription {type=com.google}\n"
+            )
+        }
+        assertEquals(false, shell.hasGoogleAccount())
+
+        device.onShell { shellOutput("") }
+        assertNull(shell.hasGoogleAccount())
+
+        device.onShell {
+            shellOutput("User UserInfo{0:Owner:c13}:\n  com.google,1\n", exitCode = 1)
+        }
+        assertNull(shell.hasGoogleAccount())
+
+        assertTrue(device.commands.all { it == "dumpsys account --checkin" })
+    }
+
+    @Test
+    fun hasSecureScreenLockReadsCredentialTypeForUser0Only() = runBlocking {
+        for (credType in listOf("PIN", "PATTERN", "PASSWORD", "PASSWORD_OR_PIN")) {
+            device.onShell {
+                shellOutput(
+                    "Current lock settings service state:\n\n" +
+                        "User State:\n" +
+                        "  User 0\n" +
+                        "    Quality: 131072\n" +
+                        "    CredentialType: $credType\n"
+                )
+            }
+            assertEquals(true, shell.hasSecureScreenLock(), credType)
+        }
+
+        // User 10's PIN must not mask User 0's NONE credential type.
+        device.onShell {
+            shellOutput(
+                "Current lock settings service state:\n\n" +
+                    "User State:\n" +
+                    "  User 0\n" +
+                    "    Quality: 0\n" +
+                    "    CredentialType: NONE\n" +
+                    "  User 10\n" +
+                    "    Quality: 131072\n" +
+                    "    CredentialType: PIN\n"
+            )
+        }
+        assertEquals(false, shell.hasSecureScreenLock())
+
+        for (unreadable in
+            listOf(
+                shellOutput(""),
+                shellOutput("User State:\n  User 0\n    CredentialType: UNKNOWN\n"),
+                shellOutput("User State:\n  User 0\n    CredentialType: PIN\n", exitCode = 1),
+            )) {
+            device.onShell { unreadable }
+            assertNull(shell.hasSecureScreenLock(), "$unreadable")
+        }
+
+        assertTrue(device.commands.all { it == "dumpsys lock_settings" })
+    }
+
+    @Test
+    fun hasSecureScreenLockHandlesBlankLinesWithoutBleedingIntoOtherUsers() = runBlocking {
+        device.onShell {
+            shellOutput(
+                "Current lock settings service state:\n\n" +
+                    "User State:\n" +
+                    "\n" +
+                    "  User 0\n" +
+                    "\n" +
+                    "    Quality: 131072\n" +
+                    "\n" +
+                    "    CredentialType: PIN\n"
+            )
+        }
+        assertEquals(true, shell.hasSecureScreenLock())
+
+        device.onShell {
+            shellOutput(
+                "User State:\n" +
+                    "  User 0\n" +
+                    "    Quality: 0\n" +
+                    "\n" +
+                    "  User 10\n" +
+                    "    CredentialType: PIN\n"
+            )
+        }
+        assertNull(shell.hasSecureScreenLock())
     }
 
     @Test
@@ -1574,6 +1996,14 @@ class BackupDeviceShellTest {
         device.onShell { shellOutput("package:/data/app/a/base.apk\n") }
         assertTrue(shell.isPackageInstalled(PACKAGE))
 
+        device.onShell {
+            shellOutput(
+                "package:/data/app/a/base.apk\n" +
+                    "package:/data/app/a/split_config.arm64_v8a.apk\n"
+            )
+        }
+        assertTrue(shell.isPackageInstalled(PACKAGE))
+
         device.onShell { shellOutput("") }
         assertFalse(shell.isPackageInstalled(PACKAGE))
     }
@@ -1782,7 +2212,7 @@ class BackupDeviceShellTest {
 
         /**
          * The fields of the line of `dumpsys package` with the state of a package for a user: as
-         * Android 12 to 14 print them, and as Android 14 QPR3 and higher do. `%s` stands for
+         * Android 12 to 14, Android 14 QPR3 to 16, and Android 17 print them. `%s` stands for
          * whether the package is stopped.
          */
         val USER_STATE_FIELDS =
@@ -1793,6 +2223,10 @@ class BackupDeviceShellTest {
                 "ceDataInode=131450 deDataInode=131451 installed=true hidden=false " +
                     "suspended=false distractionFlags=0 stopped=%s notLaunched=false enabled=0 " +
                     "instant=false virtual=false quarantined=false",
+                "ceDataInode=557470 deDataInode=393766 pccCeDataInode=0 pccDeDataInode=0 " +
+                    "installed=true hidden=false suspended=false appLockEnabled=false " +
+                    "distractionFlags=0 stopped=%s notLaunched=true enabled=0 instant=false " +
+                    "virtual=false quarantined=false",
             )
     }
 }

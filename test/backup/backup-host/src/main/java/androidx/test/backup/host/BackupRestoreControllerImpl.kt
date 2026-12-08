@@ -29,6 +29,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import java.time.Duration
 import java.util.Locale
 import java.util.UUID
@@ -523,6 +524,7 @@ internal class BackupRestoreControllerImpl(
             },
             stepNameProvider = { it.deriveStepPhase(isClearLike = false) },
             callLabel = formatRunOnDeviceCall(actionClassName),
+            actionClassName = actionClassName,
             beforeRun = { it.recordActionArgs(args) },
             actionFailureExtractor = { (it as? BackupActionResult.Failure)?.errorMessage },
         ) {
@@ -786,8 +788,12 @@ internal class BackupRestoreControllerImpl(
             }
         when (result) {
             is BackupResult.Success -> {
+                restrictArchivePermissions(backupFile.toPath())
                 val removedAuthData =
                     mode == BackupTransportMode.CLOUD_UNENCRYPTED && clearAuthBackupData(backupFile)
+                if (removedAuthData) {
+                    restrictArchivePermissions(backupFile.toPath())
+                }
                 reportArchiveRestoreCredential(
                     backupFile,
                     mode,
@@ -808,6 +814,7 @@ internal class BackupRestoreControllerImpl(
                         currentCoroutineContext()[RequiresAppDataKey] == null &&
                         hasAuthBackupData(backupFile)
                 ) {
+                    restrictArchivePermissions(backupFile.toPath())
                     reportArchiveRestoreCredential(
                         backupFile,
                         mode,
@@ -1366,6 +1373,13 @@ internal class BackupRestoreControllerImpl(
         ) {
             // Keeps the launched app visible on the device screen.
             shell.wakeAndDismissKeyguard()
+            if (shell.isKeyguardShowing() == true) {
+                logger.warning(
+                    "Keyguard is still showing on $serialNumber after wake/dismiss; " +
+                        "$applicationId may remain behind the lock screen and not resume in the " +
+                        "foreground."
+                )
+            }
             val component =
                 when {
                     activityClass != null -> qualifyActivity(activityClass)
@@ -1405,6 +1419,7 @@ internal class BackupRestoreControllerImpl(
         kindProvider: (TestExecutionCapture) -> TestExecutionCapture.StepKind,
         stepNameProvider: (TestExecutionCapture) -> String,
         callLabel: String,
+        actionClassName: String? = null,
         beforeRun: ((TestExecutionCapture) -> Unit)? = null,
         afterStepRecorded: ((TestExecutionCapture, T) -> Unit)? = null,
         actionFailureExtractor: ((T) -> String?)? = null,
@@ -1425,6 +1440,7 @@ internal class BackupRestoreControllerImpl(
                 name = stepName,
                 controller = this,
                 call = callLabel,
+                actionClassName = actionClassName,
                 actionFailureExtractor = actionFailureExtractor,
                 block = block,
             )
@@ -1853,5 +1869,28 @@ internal class BackupRestoreControllerImpl(
             } catch (_: Exception) {
                 null
             }
+    }
+}
+
+private val OWNER_ONLY_ARCHIVE_PERMISSIONS =
+    setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+
+/**
+ * Restricts [path] to owner-only read/write permissions (`0600`) on POSIX filesystems.
+ *
+ * Ignores non-POSIX filesystems and logs a warning on [IOException] so a best-effort permission
+ * change never fails an already-written backup.
+ */
+internal fun restrictArchivePermissions(path: Path) {
+    if (!Files.exists(path)) return
+    try {
+        Files.setPosixFilePermissions(path, OWNER_ONLY_ARCHIVE_PERMISSIONS)
+    } catch (_: UnsupportedOperationException) {
+        // Non-POSIX filesystem (for example Windows).
+    } catch (e: IOException) {
+        Logger.getLogger(BackupRestoreControllerImpl::class.java.name)
+            .warning(
+                "Failed to restrict permissions on backup archive ${path.fileName}: ${e.message}"
+            )
     }
 }
