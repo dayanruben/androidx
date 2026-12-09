@@ -19,9 +19,9 @@ APPSEARCH = "1.2.0-beta01"
 
 APPSTATE_DATAFLOW = "1.0.0-alpha01"
 
-APPSTATE_STATESTORE = "1.0.0-alpha04"
+APPSTATE_STATESTORE = "1.0.0-alpha05"
 
-APPSTATE_TRANSFORM = "1.0.0-alpha04"
+APPSTATE_TRANSFORM = "1.0.0-alpha05"
 
 ARCH_CORE = "2.3.0-alpha01"
 
@@ -177,7 +177,7 @@ HILT_NAVIGATION = "1.5.0-alpha01"
 
 HILT_NAVIGATION_COMPOSE = "1.5.0-alpha01"
 
-INK = "1.1.0-alpha13"
+INK = "1.1.0-alpha14"
 
 INPUT_MOTIONPREDICTION = "1.0.0-rc01"
 
@@ -255,7 +255,7 @@ ROOM3 = "3.1.0-alpha04"
 
 SAFEPARCEL = "1.0.0-alpha01"
 
-SAVEDSTATE = "1.6.0-alpha07"
+SAVEDSTATE = "1.6.0-rc01"
 
 SECURITY = "1.1.0-rc01"
 
@@ -297,7 +297,7 @@ TEST_ACCESSIBILITY = "1.0.0-alpha01"
 
 TEST_UIAUTOMATOR = "2.5.0-alpha01"
 
-TEST_BACKUP = "1.0.0-alpha06"
+TEST_BACKUP = "1.0.0-alpha07"
 
 TEXT = "1.0.0-rc01"
 
@@ -373,7 +373,7 @@ XR_ARCORE = "1.1.0-alpha04"
 
 XR_COMPOSE = "1.1.0-alpha02"
 
-XR_GLIMMER = "1.0.0-alpha23"
+XR_GLIMMER = "1.0.0-alpha24"
 
 XR_GLIMMER_REMOTE_QUARANTINE = "1.0.0-alpha01"
 

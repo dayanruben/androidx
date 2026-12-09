@@ -128,35 +128,6 @@ public object ComposeFoundationFlags {
     public var isAnchoredDraggableTargetValueCalculationFixEnabled: Boolean = true
 
     /**
-     * This flag controls performance optimizations related to
-     * [androidx.compose.foundation.text.BasicTextField]'s internal min height calculations.
-     */
-    // TODO: Remove this flag once it has soaked (b/487251541)
-    @field:Suppress("MutableBareField")
-    @JvmField
-    public var isBasicTextFieldMinSizeOptimizationEnabled: Boolean = true
-
-    /**
-     * This flag controls performance optimizations related to
-     * [androidx.compose.foundation.text.BasicTextField]'s internal calculations of the minimum and
-     * maximum height.
-     */
-    // TODO: Remove this flag once it has soaked (b/501503945)
-    @field:Suppress("MutableBareField")
-    @JvmField
-    public var isBasicTextFieldHeightInLinesOptimizationEnabled: Boolean = true
-
-    /**
-     * This flag controls performance optimizations related to squashing multiple modifiers
-     * responsible for providing default measurement of the
-     * [androidx.compose.foundation.text.BasicTextField] into one.
-     */
-    // TODO: Remove this flag after 1.12 (b/507967106)
-    @field:Suppress("MutableBareField")
-    @JvmField
-    public var isBasicTextFieldSizeOptimizationEnabled: Boolean = true
-
-    /**
      * This flag controls the fix where we correctly dispatch deltas in pager's default
      * pageNestedScrollConnection by considering the role of reverse layout.
      */
@@ -477,7 +448,7 @@ public object ComposeFoundationFlags {
     // TODO: b/590395235
     @field:Suppress("MutableBareField")
     @JvmField
-    public var isLazyLayoutBringIntoViewContentPaddingEnabled: Boolean = false
+    public var isLazyLayoutBringIntoViewContentPaddingEnabled: Boolean = true
 
     /**
      * Controls whether the scroll direction of an indirect pointer swipe in
@@ -487,6 +458,36 @@ public object ComposeFoundationFlags {
     @field:Suppress("MutableBareField")
     @JvmField
     public var isIndirectPointerRtlScrollDirectionFixEnabled: Boolean = true
+
+    /**
+     * Controls whether the floating text context menu toolbar provided by
+     * [androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider]
+     * keeps its items and last anchor bounds while fading out on dismiss in
+     * [androidx.compose.foundation.text.selection.SelectionContainer] and
+     * [androidx.compose.foundation.text.BasicTextField].
+     *
+     * When true, dismissing the toolbar (such as tapping Copy or clearing selection) lets it fade
+     * out cleanly with its items and last position intact. When false, clearing selection may morph
+     * the toolbar items or hide the toolbar without a fade animation.
+     */
+    // TODO: Remove this flag once it has soaked (b/587115296)
+    @field:Suppress("MutableBareField")
+    @JvmField
+    public var isTextContextMenuToolbarDismissAnimationFixEnabled: Boolean = true
+
+    /**
+     * Controls whether performance optimizations for
+     * [androidx.compose.foundation.text.InlineTextContent] measurement and placement in
+     * [androidx.compose.foundation.text.BasicText] are enabled.
+     *
+     * When enabled, `BasicText` avoids Snapshot state writes and intermediate list/pair allocations
+     * when measuring and placing inline content, skips link measurable filtering when no links are
+     * present, and guards ellipsized inline children during lookahead measure.
+     */
+    // TODO: Remove this flag once it has soaked (b/574550484)
+    @field:Suppress("MutableBareField")
+    @JvmField
+    public var isBasicTextInlineContentOptimizationEnabled: Boolean = true
 }
 
 /** The initial value of [ComposeFoundationFlags.isNewContextMenuEnabled] */
