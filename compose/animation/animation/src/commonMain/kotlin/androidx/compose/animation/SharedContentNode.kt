@@ -89,7 +89,6 @@ internal data class SharedBoundsNodeElement(val sharedElementEntry: SharedElemen
  * visible. Once the target bounds are calculated, the bounds animation will happen during the
  * approach pass.
  */
-@OptIn(ExperimentalLookaheadAnimationVisualDebugApi::class)
 internal class SharedBoundsNode(entry: SharedElementEntry) :
     ApproachLayoutModifierNode,
     Modifier.Node(),
@@ -308,7 +307,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
         var actualIsLookaheadAnimationVisualDebuggingEnabled = false
         if (isLookaheadAnimationVisualDebuggingEnabled) {
             actualIsLookaheadAnimationVisualDebuggingEnabled =
-                currentValueOf(LocalLookaheadAnimationVisualDebugConfig).isEnabled
+                currentValueOf(LocalLookaheadAnimationVisualDebugConfig) != null
         }
         if (activeMatchRemoved) {
             if (actualIsLookaheadAnimationVisualDebuggingEnabled) {
@@ -354,13 +353,19 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
         }
 
         val mutableTransformState = sharedElementEntry.activeMutableTransformState
+        val isMutating = mutableTransformState != null && mutableTransformState.isMutating
         val baseBounds =
             if (animatedTopLeft == null) {
                 Rect(positionInScope, coordinates.size.toSize())
             } else {
                 Rect(animatedTopLeft, animatedBounds.size)
             }
-        val soughtBounds = seekBounds(baseBounds)
+        val soughtBounds =
+            if (isMutating && sharedElementEntry.shouldSeekDuringDeferredTransition) {
+                seekBounds(baseBounds, mutableTransformState)
+            } else {
+                null
+            }
 
         if (boundsAnimation.target || activeMatchRemoved) {
             // The visible shared element defines the current bounds, either through animation
@@ -381,10 +386,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
         }
 
         var finalTopLeft = topLeft
-        if (
-            sharedElementEntry.shouldApplyContainerTransform &&
-                mutableTransformState?.isMutating == true
-        ) {
+        if (isMutating && sharedElementEntry.shouldApplyContainerTransform) {
             if (!boundsAnimation.isRunning) {
                 finalTopLeft = positionInScope
             }
@@ -456,15 +458,11 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
                 sharedElementEntry.isDeferredExiting())
     }
 
-    private val isSeeking: Boolean
-        get() =
-            sharedElementEntry.shouldSeekDuringDeferredTransition &&
-                sharedElementEntry.activeMutableTransformState?.isMutating == true
-
-    private fun seekBounds(baseBounds: Rect): Rect? {
-        if (!isSeeking) return null
-        val progress =
-            sharedElementEntry.activeMutableTransformState?.resolveSharedElementProgress() ?: 0f
+    private fun seekBounds(
+        baseBounds: Rect,
+        mutableTransformState: SharedMutableTransformState,
+    ): Rect? {
+        val progress = mutableTransformState.resolveSharedElementProgress()
         val pendingTargetBounds = sharedElement.pendingTargetBounds
         return if (progress > 0f && pendingTargetBounds != null) {
             lerp(baseBounds, pendingTargetBounds, progress)
@@ -477,8 +475,13 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
         measurable: Measurable,
         constraints: Constraints,
     ): MeasureResult {
-        updateDeferredHandoffValues()
+        val mutableTransformState = sharedElementEntry.activeMutableTransformState
+        updateDeferredHandoffValues(mutableTransformState)
 
+        val isSeeking =
+            mutableTransformState != null &&
+                sharedElementEntry.shouldSeekDuringDeferredTransition &&
+                mutableTransformState.isMutating
         val baseBounds =
             forcedHandoffBounds
                 ?: boundsAnimation.value
@@ -490,15 +493,16 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
         val resolvedConstraints =
             // When a match is found, all matches will be measured using the constraints
             // created by the target bounds, **even when there is no active transition**.
-            (baseBounds?.let { seekBounds(it) ?: it })?.let {
-                val (width, height) = it.size.roundToIntSize()
-                require(width != Constraints.Infinity && height != Constraints.Infinity) {
-                    "Error: Infinite width/height is invalid. " +
-                        "animated bounds: ${boundsAnimation.value}," +
-                        " current bounds: ${sharedElement.state.currentBounds}"
-                }
-                Constraints.fixed(width.coerceAtLeast(0), height.coerceAtLeast(0))
-            } ?: constraints
+            (baseBounds?.let { if (isSeeking) seekBounds(it, mutableTransformState) ?: it else it })
+                ?.let {
+                    val (width, height) = it.size.roundToIntSize()
+                    require(width != Constraints.Infinity && height != Constraints.Infinity) {
+                        "Error: Infinite width/height is invalid. " +
+                            "animated bounds: ${boundsAnimation.value}," +
+                            " current bounds: ${sharedElement.state.currentBounds}"
+                    }
+                    Constraints.fixed(width.coerceAtLeast(0), height.coerceAtLeast(0))
+                } ?: constraints
         sharedTransitionDebug {
             "approach measure constraints: $resolvedConstraints," +
                 " key = ${sharedElement.key}, state: ${sharedElement.state}"
@@ -507,11 +511,10 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
         return approachPlace(placeable)
     }
 
-    private fun updateDeferredHandoffValues() {
+    private fun updateDeferredHandoffValues(mutableState: SharedMutableTransformState?) {
         val targetData = sharedElement.state.targetData ?: return
         val currentBounds = sharedElement.state.currentBounds ?: return
 
-        val mutableState = sharedElementEntry.activeMutableTransformState
         if (mutableState == null || !mutableState.isHandoffActive) {
             sharedElementEntry.hasHandoffOccurred = false
             return
@@ -645,7 +648,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
             } else {
                 null
             }
-        if (visualDebugConfig != null && visualDebugConfig.isEnabled) {
+        if (visualDebugConfig != null) {
             drawContentWithLookaheadAnimationDebug(layer, bounds, visualDebugConfig)
         } else if (layer != null) {
             layer.record {
@@ -684,7 +687,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
                         if (sharedElement.enabledEntries.size > 2) {
                             drawScope.drawMultipleMatchesElement(
                                 visualDebugConfig.multipleMatchesColor,
-                                visualDebugConfig.isShowKeyLabelEnabled,
+                                visualDebugConfig.showKeyLabels,
                                 sharedElement.key,
                                 sharedElement.enabledEntries.size - 1,
                                 textMeasurer!!,
@@ -692,21 +695,23 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
                             )
                         } else if (targetData != null && bounds != null) {
                             if (bounds != targetData.targetBounds) {
-                                drawScope.drawLocalVisualizations(
-                                    currentValueOf(LocalLookaheadAnimationVisualDebugColor),
-                                    targetData.targetBounds.topLeft,
-                                    targetData.size,
-                                    bounds,
-                                    drawScope.center,
-                                    visualDebugConfig.isShowKeyLabelEnabled,
-                                    strokeWeight,
-                                    sharedElement.key,
-                                    textMeasurer,
-                                )
+                                if (visualDebugConfig.showActiveElementVisualizations) {
+                                    drawScope.drawLocalVisualizations(
+                                        visualDebugConfig.activeElementColor,
+                                        targetData.targetBounds.topLeft,
+                                        targetData.size,
+                                        bounds,
+                                        drawScope.center,
+                                        visualDebugConfig.showKeyLabels,
+                                        strokeWeight,
+                                        sharedElement.key,
+                                        textMeasurer,
+                                    )
+                                }
                             } else {
                                 drawScope.drawInactiveVisualizations(
                                     visualDebugConfig.inactiveElementColor,
-                                    visualDebugConfig.isShowKeyLabelEnabled,
+                                    visualDebugConfig.showKeyLabels,
                                     strokeWeight,
                                     sharedElement.key,
                                     textMeasurer,
@@ -717,7 +722,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
                         if (!sharedElement.foundMatch) {
                             drawScope.drawUnmatchedElement(
                                 visualDebugConfig.unmatchedElementColor,
-                                visualDebugConfig.isShowKeyLabelEnabled,
+                                visualDebugConfig.showKeyLabels,
                                 sharedElement.key,
                                 textMeasurer!!,
                                 strokeWeight,
@@ -725,7 +730,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
                         } else {
                             drawScope.drawInactiveVisualizations(
                                 visualDebugConfig.inactiveElementColor,
-                                visualDebugConfig.isShowKeyLabelEnabled,
+                                visualDebugConfig.showKeyLabels,
                                 strokeWeight,
                                 sharedElement.key,
                                 textMeasurer,
@@ -735,7 +740,7 @@ internal class SharedBoundsNode(entry: SharedElementEntry) :
                 } else {
                     drawScope.drawInactiveVisualizations(
                         visualDebugConfig.inactiveElementColor,
-                        visualDebugConfig.isShowKeyLabelEnabled,
+                        visualDebugConfig.showKeyLabels,
                         strokeWeight,
                         sharedElement.key,
                         textMeasurer,

@@ -13,7 +13,7 @@ ANNOTATION_KEEP = "1.0.0-alpha02"
 
 APPCOMPAT = "1.8.0-rc01"
 
-APPFUNCTIONS = "1.1.0-alpha01"
+APPFUNCTIONS = "1.1.0-alpha02"
 
 APPSEARCH = "1.2.0-beta01"
 
@@ -201,7 +201,7 @@ LEANBACK_TAB = "1.1.0-rc01"
 
 LIBYUV = "0.1.0-dev01"
 
-LIFECYCLE = "2.12.0-alpha07"
+LIFECYCLE = "2.12.0-rc01"
 
 LIFECYCLE_EXTENSIONS = "2.2.0"
 
@@ -283,7 +283,7 @@ SLICE_REMOTECALLBACK = "1.0.0-alpha01"
 
 SLIDINGPANELAYOUT = "1.3.0-alpha01"
 
-SQLITE = "2.8.0-alpha04"
+SQLITE = "2.8.0-rc01"
 
 STABLE_AIDL = "1.0.0-alpha01"
 
@@ -357,7 +357,7 @@ WEB = "1.0.0-alpha02"
 
 WEBGPU = "1.0.0-alpha06"
 
-WEBKIT = "1.19.0-alpha03"
+WEBKIT = "1.19.0-alpha04"
 
 WINDOW = "1.6.0-alpha06"
 

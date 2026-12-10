@@ -430,9 +430,21 @@ constructor(
         // the previous/stale scan.
         graphProcessor.update3AParameters(graphState3A.toCaptureRequestParametersMap())
 
-        debug { "converge3A - sending a single request to unlock af to start a new scan." }
-        if (!graphProcessor.trigger(parameterForAfTriggerCancel)) {
-            return deferredResult3ASubmitFailed
+        val afMode = graphState3A.current.afMode
+        if (afMode == AfMode.AUTO || afMode == AfMode.MACRO) {
+            // In AUTO and MACRO modes, AF does not scan passively; sending AF_TRIGGER_CANCEL would
+            // put AF into INACTIVE indefinitely. Send AF_TRIGGER_START instead to initiate a new
+            // active scan.
+            debug { "converge3A - sending a single request to trigger af to start a new scan." }
+            if (!graphProcessor.trigger(parameterForAfTriggerStart)) {
+                return deferredResult3ASubmitFailed
+            }
+            graphState3A.update(afLock = true)
+        } else {
+            debug { "converge3A - sending a single request to unlock af to start a new scan." }
+            if (!graphProcessor.trigger(parameterForAfTriggerCancel)) {
+                return deferredResult3ASubmitFailed
+            }
         }
 
         // Attach the exit listener and refresh the repeating request.
@@ -541,9 +553,13 @@ constructor(
             return deferredResult3ASubmitFailed
         }
 
+        val currentAfMode = graphState3A.current.afMode
+
         // If we explicitly need to unlock af first before proceeding to lock it, we need to send
         // a single request with TRIGGER = TRIGGER_CANCEL so that af can start a fresh scan.
-        if (afLockBehaviorSanitized.shouldUnlockAf()) {
+        // In AUTO and MACRO modes, AF does not scan passively; AF_TRIGGER_START in lock3ANow
+        // initiates a new active scan directly.
+        if (afLockBehaviorSanitized.shouldUnlockAf(currentAfMode)) {
             debug { "lock3A - sending a request to unlock af first." }
             if (!graphProcessor.trigger(parameterForAfTriggerCancel)) {
                 return deferredResult3ASubmitFailed
@@ -552,7 +568,11 @@ constructor(
 
         // As needed unlock ae, awb and wait for ae, af and awb to converge.
         val waitForAeToConverge = aeLockBehavior.shouldWaitForAeToConverge()
-        val waitForAfToConverge = afLockBehaviorSanitized.shouldWaitForAfToConverge()
+        val waitForAfToConverge =
+            afLockBehaviorSanitized.shouldWaitForAfToConverge(
+                afMode = currentAfMode,
+                convergedCondition = convergedCondition,
+            )
         val waitForAwbToConverge = awbLockBehavior.shouldWaitForAwbToConverge()
         if (waitForAeToConverge || waitForAfToConverge || waitForAwbToConverge) {
             val listener =
@@ -1194,7 +1214,8 @@ private fun <T> T?.isNullOrIn(collection: Collection<T>) =
 
 internal fun Lock3ABehavior?.shouldUnlockAe(): Boolean = this == Lock3ABehavior.AFTER_NEW_SCAN
 
-internal fun Lock3ABehavior?.shouldUnlockAf(): Boolean = this == Lock3ABehavior.AFTER_NEW_SCAN
+internal fun Lock3ABehavior?.shouldUnlockAf(afMode: AfMode? = null): Boolean =
+    this == Lock3ABehavior.AFTER_NEW_SCAN && afMode != AfMode.AUTO && afMode != AfMode.MACRO
 
 internal fun Lock3ABehavior?.shouldUnlockAwb(): Boolean = this == Lock3ABehavior.AFTER_NEW_SCAN
 
@@ -1219,7 +1240,12 @@ internal fun Lock3ABehavior?.shouldWaitForAwbToConverge(): Boolean =
 // converge first then we have to explicitly wait for it.
 // Ref:
 // https://developer.android.com/reference/android/hardware/camera2/CaptureResult#CONTROL_AF_STATE
-internal fun Lock3ABehavior?.shouldWaitForAfToConverge(): Boolean =
-    this != null && this != Lock3ABehavior.IMMEDIATE
+internal fun Lock3ABehavior?.shouldWaitForAfToConverge(
+    afMode: AfMode? = null,
+    convergedCondition: ((FrameMetadata) -> Boolean)? = null,
+): Boolean =
+    this != null &&
+        this != Lock3ABehavior.IMMEDIATE &&
+        (convergedCondition != null || (afMode != AfMode.AUTO && afMode != AfMode.MACRO))
 
 internal fun Converge3ABehavior?.shouldUnlock(): Boolean = this == Converge3ABehavior.AFTER_NEW_SCAN

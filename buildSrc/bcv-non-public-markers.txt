@@ -16,7 +16,6 @@ androidx.benchmark.perfetto.ExperimentalPerfettoTraceProcessorApi
 androidx.camera.core.ExperimentalUseCaseApi
 androidx.car.app.annotations.ExperimentalCarApi
 androidx.compose.animation.ExperimentalAnimationApi
-androidx.compose.animation.ExperimentalLookaheadAnimationVisualDebugApi
 androidx.compose.animation.ExperimentalSharedTransitionApi
 androidx.compose.animation.core.ExperimentalAnimationSpecApi
 androidx.compose.animation.core.ExperimentalTransitionApi
@@ -58,7 +57,6 @@ androidx.glance.ExperimentalGlanceApi
 androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 androidx.health.connect.client.ExperimentalDeduplicationApi
 androidx.health.connect.client.feature.ExperimentalFeatureAvailabilityApi
-androidx.ink.authoring.ExperimentalInkCustomShapeWorkflowApi
 androidx.ink.authoring.ExperimentalInkGestureHandlingApi
 androidx.ink.authoring.ExperimentalInkHandoffApi
 androidx.ink.authoring.ExperimentalInkLatencyDataApi
