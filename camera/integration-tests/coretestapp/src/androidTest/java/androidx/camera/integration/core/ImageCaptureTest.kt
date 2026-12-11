@@ -34,7 +34,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
-import android.util.Pair
 import android.util.Rational
 import android.util.Size
 import android.view.Surface
@@ -46,8 +45,10 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect.IMAGE_CAPTURE
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraXConfig
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -61,12 +62,15 @@ import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
+import androidx.camera.core.impl.CameraConfig
+import androidx.camera.core.impl.CameraConfigProviderFilter
+import androidx.camera.core.impl.CameraExtensionMode
 import androidx.camera.core.impl.CameraInfoInternal
+import androidx.camera.core.impl.Identifier
 import androidx.camera.core.impl.ImageCaptureConfig
 import androidx.camera.core.impl.ImageOutputConfig
 import androidx.camera.core.impl.ImageOutputConfig.OPTION_RESOLUTION_SELECTOR
 import androidx.camera.core.impl.SessionConfig
-import androidx.camera.core.impl.SessionProcessor
 import androidx.camera.core.impl.utils.CameraOrientationUtil
 import androidx.camera.core.impl.utils.Exif
 import androidx.camera.core.internal.compat.quirk.SoftwareJpegEncodingPreferredQuirk
@@ -77,6 +81,8 @@ import androidx.camera.core.resolutionselector.ResolutionFilter
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.integration.core.util.CameraInfoUtil
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.testing.impl.AndroidUtil.isEmulator
@@ -90,9 +96,9 @@ import androidx.camera.testing.impl.SurfaceTextureProvider
 import androidx.camera.testing.impl.UltraHdrImageVerification.assertImageFileIsUltraHdr
 import androidx.camera.testing.impl.UltraHdrImageVerification.assertJpegUltraHdr
 import androidx.camera.testing.impl.WakelockEmptyActivityRule
+import androidx.camera.testing.impl.fakes.FakeCameraConfig
 import androidx.camera.testing.impl.fakes.FakeLifecycleOwner
 import androidx.camera.testing.impl.fakes.FakeOnImageCapturedCallback
-import androidx.camera.testing.impl.fakes.FakeSessionProcessor
 import androidx.camera.testing.impl.mocks.MockScreenFlash
 import androidx.camera.testing.impl.util.Camera2InteropUtil
 import androidx.camera.video.Recorder
@@ -108,6 +114,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -122,6 +129,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
+import org.junit.Assert.assertThrows
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeNoException
 import org.junit.Assume.assumeTrue
@@ -144,6 +152,14 @@ private val EXIF_GAINMAP_PATTERNS =
         "xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/",
         "hdrgm:Version=",
         "Item:Semantic=\"GainMap\"",
+    )
+private val STANDARD_EXTENSION_MODES =
+    listOf(
+        ExtensionMode.BOKEH,
+        ExtensionMode.HDR,
+        ExtensionMode.NIGHT,
+        ExtensionMode.FACE_RETOUCH,
+        ExtensionMode.AUTO,
     )
 
 @LargeTest
@@ -1068,25 +1084,37 @@ class ImageCaptureTest(private val implName: String, private val cameraXConfig: 
     }
 
     @SdkSuppress(minSdkVersion = 28)
-    @Test(expected = IllegalArgumentException::class)
-    fun constructor_withBufferFormatAndSessionProcessorIsSet_throwsException(): Unit = runBlocking {
-        val sessionProcessor = FakeSessionProcessor()
+    @Test
+    fun constructor_withBufferFormatAndExtensionModeIsSet_throwsException(): Unit = runBlocking {
+        val filterId = Identifier.create("test_extension_filter")
+        val filter =
+            object : CameraConfigProviderFilter {
+                override fun filter(cameraInfos: MutableList<CameraInfo>): MutableList<CameraInfo> =
+                    ArrayList(cameraInfos)
 
-        val imageCapture = ImageCapture.Builder().setBufferFormat(ImageFormat.RAW_SENSOR).build()
+                override fun getIdentifier(): Identifier = filterId
+
+                override fun getCameraConfig(cameraInfo: CameraInfo): CameraConfig =
+                    FakeCameraConfig(
+                        compatibilityId = filterId,
+                        extensionMode = CameraExtensionMode.BOKEH,
+                    )
+            }
+        val imageCapture = ImageCapture.Builder().setBufferFormat(ImageFormat.YUV_420_888).build()
         val preview = Preview.Builder().build()
         withContext(Dispatchers.Main) {
             val cameraSelector =
-                ExtensionsUtil.getCameraSelectorWithSessionProcessor(
-                    cameraProvider,
-                    BACK_SELECTOR,
-                    sessionProcessor,
-                )
-            cameraProvider.bindToLifecycle(
-                fakeLifecycleOwner,
-                cameraSelector,
-                imageCapture,
-                preview,
-            )
+                CameraSelector.Builder.fromSelector(BACK_SELECTOR).addCameraFilter(filter).build()
+            val exception =
+                assertThrows(IllegalArgumentException::class.java) {
+                    cameraProvider.bindToLifecycle(
+                        fakeLifecycleOwner,
+                        cameraSelector,
+                        imageCapture,
+                        preview,
+                    )
+                }
+            assertThat(exception).hasMessageThat().contains("non-JPEG buffer format")
         }
     }
 
@@ -1826,6 +1854,55 @@ class ImageCaptureTest(private val implName: String, private val cameraXConfig: 
         assertThat(error).isNull()
     }
 
+    @SdkSuppress(minSdkVersion = 34)
+    @Test
+    fun canCaptureUltraHdrImage_withHlg10Preview(): Unit = runBlocking {
+        val cameraSelector = BACK_SELECTOR
+        assumeUltraHdrSupported(cameraSelector)
+        val preview = Preview.Builder().setDynamicRange(DynamicRange.HLG_10_BIT).build()
+        val useCase = ImageCapture.Builder().setOutputFormat(OUTPUT_FORMAT_JPEG_ULTRA_HDR).build()
+
+        withContext(Dispatchers.Main) {
+            val cameraInfo = cameraProvider.getCameraInfo(cameraSelector)
+            assumeTrue(
+                cameraInfo
+                    .querySupportedDynamicRanges(setOf(DynamicRange.HLG_10_BIT))
+                    .contains(DynamicRange.HLG_10_BIT)
+            )
+            assumeTrue(
+                cameraInfo.isSessionConfigSupported(
+                    androidx.camera.core.SessionConfig(listOf(preview, useCase))
+                )
+            )
+            preview.setSurfaceProvider(SurfaceTextureProvider.createSurfaceTextureProvider())
+            cameraProvider.bindToLifecycle(fakeLifecycleOwner, cameraSelector, preview, useCase)
+        }
+
+        val latch = CountdownDeferred(1)
+        var failure: Throwable? = null
+        val callback =
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    try {
+                        image.use { it.assertJpegUltraHdr() }
+                    } catch (t: Throwable) {
+                        failure = t
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    failure = exception
+                    latch.countDown()
+                }
+            }
+        useCase.takePicture(mainExecutor, callback)
+
+        assertThat(withTimeoutOrNull(CAPTURE_TIMEOUT) { latch.await() }).isNotNull()
+        failure?.let { throw it }
+    }
+
     @Test
     fun canCaptureImage_whenOnlyImageCaptureBound_withYuvBufferFormat() {
         val cameraHwLevel =
@@ -1985,27 +2062,56 @@ class ImageCaptureTest(private val implName: String, private val cameraXConfig: 
     }
 
     @Test
-    @SdkSuppress(minSdkVersion = 28)
-    fun getRealtimeCaptureLatencyEstimate_whenSessionProcessorSupportsRealtimeLatencyEstimate() =
-        runBlocking {
-            val expectedCaptureLatencyMillis = 1000L
-            val expectedProcessingLatencyMillis = 100L
-            val sessionProcessor =
-                object : SessionProcessor by FakeSessionProcessor() {
-                    override fun getRealtimeCaptureLatency(): Pair<Long, Long> =
-                        Pair(expectedCaptureLatencyMillis, expectedProcessingLatencyMillis)
-                }
+    @SdkSuppress(minSdkVersion = 34)
+    fun getRealtimeCaptureLatencyEstimate_withExtensionMode(): Unit = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        ExtensionsUtil.assumeExtensionDeviceSupported(appContext)
+        val extensionsManager =
+            ExtensionsManager.getInstanceAsync(appContext, cameraProvider).get(10, TimeUnit.SECONDS)
+        try {
+            val cameraInfo = cameraProvider.getCameraInfo(BACK_SELECTOR) as CameraInfoInternal
+            val extensionMode = STANDARD_EXTENSION_MODES.firstOrNull { mode ->
+                extensionsManager.isExtensionAvailable(BACK_SELECTOR, mode)
+            }
+            assumeTrue("No supported extension mode on device", extensionMode != null)
 
+            val supportsCaptureResult =
+                cameraInfo
+                    .getCameraExtensionCapabilities(extensionMode!!)
+                    ?.getAvailableCaptureResultKeys()
+                    ?.isNotEmpty() == true
             val imageCapture = ImageCapture.Builder().build()
-            val preview = Preview.Builder().build()
+            val previewBuilder = Preview.Builder()
+            val captureResultLatch = CountDownLatch(1)
+            if (supportsCaptureResult) {
+                Camera2InteropUtil.setCameraCaptureSessionCallback(
+                    implName,
+                    previewBuilder,
+                    object : CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult,
+                        ) {
+                            captureResultLatch.countDown()
+                        }
+                    },
+                )
+            }
+            val preview = previewBuilder.build()
+            val frameLatch = CountDownLatch(5)
 
             withContext(Dispatchers.Main) {
-                preview.setSurfaceProvider(SurfaceTextureProvider.createSurfaceTextureProvider())
+                preview.setSurfaceProvider(
+                    SurfaceTextureProvider.createAutoDrainingSurfaceTextureProvider {
+                        frameLatch.countDown()
+                    }
+                )
+                @Suppress("DEPRECATION")
                 val cameraSelector =
-                    ExtensionsUtil.getCameraSelectorWithSessionProcessor(
-                        cameraProvider,
+                    extensionsManager.getExtensionEnabledCameraSelector(
                         BACK_SELECTOR,
-                        sessionProcessor,
+                        extensionMode,
                     )
                 cameraProvider.bindToLifecycle(
                     fakeLifecycleOwner,
@@ -2013,49 +2119,39 @@ class ImageCaptureTest(private val implName: String, private val cameraXConfig: 
                     imageCapture,
                     preview,
                 )
+            }
+            assertThat(frameLatch.await(10, TimeUnit.SECONDS)).isTrue()
+            if (supportsCaptureResult) {
+                // Wait for at least one repeating TotalCaptureResult so PCS/OEM latency caches
+                // are populated before querying realtimeCaptureLatencyEstimate (best-effort for
+                // OEMs that omit repeating result callbacks).
+                captureResultLatch.await(3, TimeUnit.SECONDS)
             }
 
             val latencyEstimate = imageCapture.realtimeCaptureLatencyEstimate
-            // Check the realtime latency estimate is correct.
-            assertThat(latencyEstimate.captureLatencyMillis).isEqualTo(expectedCaptureLatencyMillis)
-            assertThat(latencyEstimate.processingLatencyMillis)
-                .isEqualTo(expectedProcessingLatencyMillis)
-        }
-
-    @Test
-    @SdkSuppress(minSdkVersion = 28)
-    fun getRealtimeCaptureLatencyEstimate_whenSessionProcessorNotSupportsRealtimeLatencyEstimate() =
-        runBlocking {
-            val sessionProcessor =
-                object : SessionProcessor by FakeSessionProcessor() {
-                    override fun getRealtimeCaptureLatency(): Pair<Long, Long>? = null
-                }
-
-            val imageCapture = ImageCapture.Builder().build()
-            val preview = Preview.Builder().build()
-
-            withContext(Dispatchers.Main) {
-                preview.setSurfaceProvider(SurfaceTextureProvider.createSurfaceTextureProvider())
-                val cameraSelector =
-                    ExtensionsUtil.getCameraSelectorWithSessionProcessor(
-                        cameraProvider,
-                        BACK_SELECTOR,
-                        sessionProcessor,
-                    )
-                cameraProvider.bindToLifecycle(
-                    fakeLifecycleOwner,
-                    cameraSelector,
-                    imageCapture,
-                    preview,
+            assumeTrue(
+                "Extension does not report realtime capture latency",
+                latencyEstimate != ImageCaptureLatencyEstimate.UNDEFINED_IMAGE_CAPTURE_LATENCY,
+            )
+            assertThat(
+                    latencyEstimate.captureLatencyMillis ==
+                        ImageCaptureLatencyEstimate.UNDEFINED_CAPTURE_LATENCY ||
+                        latencyEstimate.captureLatencyMillis >= 0L
                 )
-            }
-
-            assertThat(imageCapture.realtimeCaptureLatencyEstimate)
-                .isEqualTo(ImageCaptureLatencyEstimate.UNDEFINED_IMAGE_CAPTURE_LATENCY)
+                .isTrue()
+            assertThat(
+                    latencyEstimate.processingLatencyMillis ==
+                        ImageCaptureLatencyEstimate.UNDEFINED_PROCESSING_LATENCY ||
+                        latencyEstimate.processingLatencyMillis >= 0L
+                )
+                .isTrue()
+        } finally {
+            extensionsManager.shutdown().get(10, TimeUnit.SECONDS)
         }
+    }
 
     @Test
-    fun getRealtimeCaptureLatencyEstimate_whenNoSessionProcessor() = runBlocking {
+    fun getRealtimeCaptureLatencyEstimate_whenNoExtensionMode() = runBlocking {
         val imageCapture = ImageCapture.Builder().build()
         val preview = Preview.Builder().build()
 

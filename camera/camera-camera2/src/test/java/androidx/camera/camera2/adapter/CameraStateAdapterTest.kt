@@ -28,10 +28,13 @@ import androidx.camera.core.CameraState.ERROR_CAMERA_DISABLED
 import androidx.camera.core.CameraState.ERROR_CAMERA_REMOVED
 import androidx.camera.core.CameraState.ERROR_MAX_CAMERAS_IN_USE
 import androidx.camera.core.CameraState.ERROR_OTHER_RECOVERABLE_ERROR
+import androidx.camera.core.CameraState.ERROR_STREAM_CONFIG
+import androidx.camera.core.impl.CameraExtensionMode
 import androidx.camera.core.impl.CameraInternal
 import androidx.core.util.Consumer
 import com.google.common.truth.Truth.assertThat
 import com.google.common.util.concurrent.MoreExecutors
+import java.util.concurrent.TimeoutException
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -42,7 +45,8 @@ import org.robolectric.shadows.ShadowLooper
 @DoNotInstrument
 @Config(sdk = [Config.ALL_SDKS])
 internal class CameraStateAdapterTest {
-    private val cameraStateAdapter = CameraStateAdapter(CameraSessionLifecycleAdapter())
+    private val sessionLifecycleAdapter = CameraSessionLifecycleAdapter()
+    private val cameraStateAdapter = CameraStateAdapter(sessionLifecycleAdapter)
     private val cameraGraph1 = FakeCameraGraph()
     private val cameraGraph2 = FakeCameraGraph()
 
@@ -713,6 +717,283 @@ internal class CameraStateAdapterTest {
 
         // 4. Assert: State should still be CLOSED because the event from old graph is ignored.
         assertThat(cameraStateAdapter.cameraState.value?.type).isEqualTo(CameraState.Type.CLOSED)
+    }
+
+    @Test
+    fun activeExtensionMode_tracksGraphLifecycleTransitions() {
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+
+        cameraStateAdapter.onGraphUpdated(cameraGraph1, CameraExtensionMode.BOKEH)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarted)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.BOKEH)
+
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStopped)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+
+        // Switching to a normal graph keeps activeExtensionMode as NONE on start.
+        cameraStateAdapter.onGraphUpdated(cameraGraph2, CameraExtensionMode.NONE)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph2, GraphStateStarted)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+
+        // Closing or removing an active extension graph immediately clears activeExtensionMode.
+        cameraStateAdapter.onGraphUpdated(cameraGraph1, CameraExtensionMode.HDR)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarted)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.HDR)
+        cameraStateAdapter.onGraphClosed(cameraGraph1)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+
+        cameraStateAdapter.onGraphUpdated(cameraGraph2, CameraExtensionMode.NIGHT)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph2, GraphStateStarted)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NIGHT)
+        cameraStateAdapter.onRemoved()
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+    }
+
+    @Test
+    fun activeExtensionMode_updatedBeforeSynchronousCameraStateListeners() {
+        val observedTransitions = mutableListOf<Pair<CameraState.Type, Int>>()
+        cameraStateAdapter.addCameraStateListener(
+            MoreExecutors.directExecutor(),
+            Consumer { state ->
+                observedTransitions.add(state.type to sessionLifecycleAdapter.activeExtensionMode)
+            },
+        )
+
+        // Start extension graph -> synchronous OPEN listener already sees BOKEH.
+        cameraStateAdapter.onGraphUpdated(cameraGraph1, CameraExtensionMode.BOKEH)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarted)
+        assertThat(observedTransitions.last())
+            .isEqualTo(CameraState.Type.OPEN to CameraExtensionMode.BOKEH)
+
+        // Recoverable GraphStateError -> synchronous state listener already sees NONE.
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_IN_USE, willAttemptRetry = true),
+        )
+        assertThat(observedTransitions.last().second).isEqualTo(CameraExtensionMode.NONE)
+
+        // Switching graphs while OPEN -> synchronous CLOSING/CLOSED listeners already see NONE.
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarted)
+        observedTransitions.clear()
+        cameraStateAdapter.onGraphUpdated(cameraGraph2, CameraExtensionMode.HDR)
+        assertThat(observedTransitions)
+            .containsExactly(
+                CameraState.Type.CLOSING to CameraExtensionMode.NONE,
+                CameraState.Type.CLOSED to CameraExtensionMode.NONE,
+            )
+            .inOrder()
+
+        // Closing explicitly then receiving a late GraphStateStarted keeps NONE.
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph2, GraphStateStarted)
+        cameraStateAdapter.onGraphClosed(cameraGraph2)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph2, GraphStateStarted)
+        assertThat(sessionLifecycleAdapter.activeExtensionMode).isEqualTo(CameraExtensionMode.NONE)
+
+        // Stopping & restarting active graph then removing camera -> synchronous CLOSED sees NONE.
+        val cameraGraph3 = FakeCameraGraph()
+        cameraStateAdapter.onGraphUpdated(cameraGraph3, CameraExtensionMode.NIGHT)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph3, GraphStateStarted)
+        observedTransitions.clear()
+        cameraStateAdapter.onRemoved()
+        assertThat(observedTransitions)
+            .containsExactly(CameraState.Type.CLOSED to CameraExtensionMode.NONE)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_whenOpening_reportsStreamConfigErrorWithCause() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        val cause = TimeoutException("Surfaces are not ready")
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, cause)
+
+        val cameraState = cameraStateAdapter.cameraState.value!!
+        assertThat(cameraState.type).isEqualTo(CameraState.Type.OPENING)
+        assertThat(cameraState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
+        assertThat(cameraState.error?.type).isEqualTo(CameraState.ErrorType.CRITICAL)
+        assertThat(cameraState.error?.cause).isSameInstanceAs(cause)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_whenPendingOpen_replacesRecoverableError() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_IN_USE, willAttemptRetry = false),
+        )
+        assertThat(cameraStateAdapter.cameraState.value!!.type)
+            .isEqualTo(CameraState.Type.PENDING_OPEN)
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        // The graph can no longer be configured even if the camera becomes available.
+        val cameraState = cameraStateAdapter.cameraState.value!!
+        assertThat(cameraState.type).isEqualTo(CameraState.Type.PENDING_OPEN)
+        assertThat(cameraState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
+
+        // Transitioning back to OPENING keeps the Surface setup timeout error.
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        val reopeningState = cameraStateAdapter.cameraState.value!!
+        assertThat(reopeningState.type).isEqualTo(CameraState.Type.OPENING)
+        assertThat(reopeningState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_whenClosed_appliesWhenOpening() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        val cause = TimeoutException("Surfaces are not ready")
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, cause)
+
+        assertThat(cameraStateAdapter.cameraState.value?.type).isEqualTo(CameraState.Type.CLOSED)
+        assertThat(cameraStateAdapter.cameraState.value?.error).isNull()
+
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+
+        val openingState = cameraStateAdapter.cameraState.value!!
+        assertThat(openingState.type).isEqualTo(CameraState.Type.OPENING)
+        assertThat(openingState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
+        assertThat(openingState.error?.cause).isSameInstanceAs(cause)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_doesNotReplaceCriticalError() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_LIMIT_EXCEEDED, willAttemptRetry = false),
+        )
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_DISABLED, willAttemptRetry = false),
+        )
+        assertThat(cameraStateAdapter.cameraState.value!!.error?.code)
+            .isEqualTo(ERROR_CAMERA_DISABLED)
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        assertThat(cameraStateAdapter.cameraState.value!!.error?.code)
+            .isEqualTo(ERROR_CAMERA_DISABLED)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_keepsErrorOnLaterRecoverableErrors() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        // The camera keeps failing to open while the timed-out graph can no longer be configured.
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_IN_USE, willAttemptRetry = true),
+        )
+        val retryingState = cameraStateAdapter.cameraState.value!!
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_IN_USE, willAttemptRetry = false),
+        )
+        val pendingState = cameraStateAdapter.cameraState.value!!
+
+        assertThat(retryingState.type).isEqualTo(CameraState.Type.OPENING)
+        assertThat(retryingState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
+        assertThat(pendingState.type).isEqualTo(CameraState.Type.PENDING_OPEN)
+        assertThat(pendingState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_isClearedForNewGraph() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        cameraStateAdapter.onGraphUpdated(cameraGraph2)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph2, GraphStateStarting)
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph2,
+            GraphStateError(CameraError.ERROR_CAMERA_IN_USE, willAttemptRetry = true),
+        )
+
+        assertThat(cameraStateAdapter.cameraState.value!!.error?.code)
+            .isEqualTo(CameraState.ERROR_CAMERA_IN_USE)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_whenOpen_isIgnored() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarted)
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        val cameraState = cameraStateAdapter.cameraState.value!!
+        assertThat(cameraState.type).isEqualTo(CameraState.Type.OPEN)
+        assertThat(cameraState.error).isNull()
+
+        // The ignored timeout does not leak onto subsequent recoverable errors.
+        cameraStateAdapter.onGraphStateUpdated(
+            cameraGraph1,
+            GraphStateError(CameraError.ERROR_CAMERA_IN_USE, willAttemptRetry = true),
+        )
+        assertThat(cameraStateAdapter.cameraState.value!!.error?.code)
+            .isEqualTo(CameraState.ERROR_CAMERA_IN_USE)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_fromStaleGraph_isIgnored() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onGraphUpdated(cameraGraph2)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph2, GraphStateStarting)
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        val cameraState = cameraStateAdapter.cameraState.value!!
+        assertThat(cameraState.type).isEqualTo(CameraState.Type.OPENING)
+        assertThat(cameraState.error).isNull()
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_afterGraphClosed_isIgnored() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onGraphClosed(cameraGraph1)
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        val cameraState = cameraStateAdapter.cameraState.value!!
+        assertThat(cameraState.type).isEqualTo(CameraState.Type.CLOSED)
+        assertThat(cameraState.error).isNull()
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_afterRemoved_isIgnored() {
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+        cameraStateAdapter.onRemoved()
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+
+        assertThat(cameraStateAdapter.cameraState.value!!.error?.code)
+            .isEqualTo(ERROR_CAMERA_REMOVED)
+    }
+
+    @Test
+    fun onSurfaceSetupTimeout_notifiesListener() {
+        val listener = TestStateListener()
+        cameraStateAdapter.addCameraStateListener(MoreExecutors.directExecutor(), listener)
+        cameraStateAdapter.onGraphUpdated(cameraGraph1)
+        cameraStateAdapter.onGraphStateUpdated(cameraGraph1, GraphStateStarting)
+
+        cameraStateAdapter.onSurfaceSetupTimeout(cameraGraph1, TimeoutException())
+        ShadowLooper.idleMainLooper()
+
+        val lastState = listener.states.last()
+        assertThat(lastState.type).isEqualTo(CameraState.Type.OPENING)
+        assertThat(lastState.error?.code).isEqualTo(ERROR_STREAM_CONFIG)
     }
 
     private class TestStateListener : Consumer<CameraState> {

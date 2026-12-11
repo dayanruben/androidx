@@ -108,6 +108,7 @@ import androidx.compose.ui.semantics.isHidden
 import androidx.compose.ui.semantics.isImportantForAccessibility
 import androidx.compose.ui.semantics.semanticsConfiguration
 import androidx.compose.ui.semantics.subtreeSortedByGeometryGrouping
+import androidx.compose.ui.spatial.RectManager
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.InternalTextApi
@@ -169,6 +170,7 @@ internal interface AndroidSemanticsHost {
     val view: View
     val density: Density
     val semanticsOwner: SemanticsOwner
+    val rectManager: RectManager
     val fontFamilyResolver: FontFamily.Resolver
     val activeFocusedNode: LayoutInfo?
 
@@ -1363,7 +1365,7 @@ internal class AndroidComposeViewAccessibilityDelegateCompat(
 
     /** Marks the node as not visible to user if its bounds have zero width or height */
     private fun AccessibilityNodeInfoCompat.setInvisibleIfEmptyBounds(node: SemanticsNode) {
-        if (node.touchBoundsInRoot.isEmpty) isVisibleToUser = false
+        if (node.clippedTouchBoundsInRoot.isEmpty) isVisibleToUser = false
     }
 
     @OptIn(InternalTextApi::class)

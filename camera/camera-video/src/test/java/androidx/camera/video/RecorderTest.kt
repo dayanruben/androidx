@@ -21,12 +21,14 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
+import android.media.AudioDeviceInfo
 import android.media.MediaCodec
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
 import android.media.MediaFormat
 import android.media.MediaFormat.MIMETYPE_VIDEO_AVC
 import android.media.MediaFormat.MIMETYPE_VIDEO_HEVC
 import android.media.MediaRecorder
+import android.media.MicrophoneDirection
 import android.net.Uri
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -38,6 +40,7 @@ import androidx.camera.core.DynamicRange
 import androidx.camera.core.SurfaceRequest
 import androidx.camera.core.SurfaceRequest.FRAME_RATE_RANGE_UNSPECIFIED
 import androidx.camera.core.impl.AdapterCameraInfo
+import androidx.camera.core.impl.CameraExtensionMode
 import androidx.camera.core.impl.Observable.Observer
 import androidx.camera.core.impl.SessionConfig.SESSION_TYPE_HIGH_SPEED
 import androidx.camera.core.impl.SessionConfig.SESSION_TYPE_REGULAR
@@ -49,8 +52,8 @@ import androidx.camera.testing.fakes.FakeCameraInfoInternal
 import androidx.camera.testing.impl.GarbageCollectionUtil
 import androidx.camera.testing.impl.fakes.FakeByteBufferInput
 import androidx.camera.testing.impl.fakes.FakeCameraConfig
+import androidx.camera.testing.impl.fakes.FakeCameraExtensionCapabilities
 import androidx.camera.testing.impl.fakes.FakeEncoder
-import androidx.camera.testing.impl.fakes.FakeSessionProcessor
 import androidx.camera.testing.impl.fakes.FakeVideoEncoderInfo
 import androidx.camera.testing.impl.fakes.NoOpMuxer
 import androidx.camera.testing.impl.mocks.helpers.CallTimes
@@ -76,6 +79,7 @@ import androidx.camera.video.VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR
 import androidx.camera.video.VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE
 import androidx.camera.video.VideoRecordEvent.Pause
 import androidx.camera.video.VideoRecordEvent.Resume
+import androidx.camera.video.VideoRecordEvent.Status
 import androidx.camera.video.internal.BufferProvider
 import androidx.camera.video.internal.OutputStorage
 import androidx.camera.video.internal.audio.AudioSettings
@@ -112,9 +116,11 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 import org.junit.After
@@ -131,7 +137,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import org.robolectric.annotation.internal.DoNotInstrument
+import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.MediaCodecInfoBuilder
 import org.robolectric.shadows.ShadowMediaCodecList
 
@@ -360,6 +370,50 @@ class RecorderTest {
         assertThrows(IllegalArgumentException::class.java) {
             Recorder.Builder().setTargetAudioSampleRate(-5)
         }
+    }
+
+    @Test
+    fun audioPrivacySensitive_isTrueWhenNotSet() {
+        val recorder = Recorder.Builder().build()
+
+        assertThat(recorder.isAudioPrivacySensitive).isTrue()
+    }
+
+    @Test
+    fun audioPrivacySensitive_isTrueWithMicAudioSource() {
+        val recorder = Recorder.Builder().setAudioSource(MediaRecorder.AudioSource.MIC).build()
+
+        assertThat(recorder.isAudioPrivacySensitive).isTrue()
+    }
+
+    @Test
+    fun canSetAudioPrivacySensitive() {
+        val privacySensitive = Recorder.Builder().setAudioPrivacySensitive(true).build()
+        val notPrivacySensitive = Recorder.Builder().setAudioPrivacySensitive(false).build()
+
+        assertThat(privacySensitive.isAudioPrivacySensitive).isTrue()
+        assertThat(notPrivacySensitive.isAudioPrivacySensitive).isFalse()
+    }
+
+    @Test
+    fun audioPrivacySensitive_isPassedToAudioStream() {
+        // Arrange.
+        var audioSettings: AudioSettings? = null
+        val recorder =
+            createRecorder(
+                audioStreamFactory = { settings, _ ->
+                    audioSettings = settings
+                    createFakeAudioStream()
+                },
+                audioPrivacySensitive = false,
+            )
+
+        // Act.
+        val recording = createRecording(recorder, withAudio = true).startAndVerify()
+
+        // Assert.
+        assertThat(checkNotNull(audioSettings).privacySensitive).isFalse()
+        recording.sendFrames().stopAndVerify()
     }
 
     @Test
@@ -1014,6 +1068,366 @@ class RecorderTest {
             .isEqualTo(AudioStats.AUDIO_STATE_ACTIVE)
 
         recording2.stopAndVerify()
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun preferredAudioDevice_withPendingRecording_isAppliedToAudioStream() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val device = createAudioDevice(AudioDeviceInfo.TYPE_USB_DEVICE)
+
+        // Act.
+        val recording = startRecordingWithAudio(recorder) { withPreferredAudioDevice(device) }
+        idle(recorder)
+
+        // Assert: the preference is applied before the audio stream is started.
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredDeviceAtStart).isSameInstanceAs(device)
+        recording.close()
+    }
+
+    @Test
+    fun preferredMicrophoneDirection_withPendingRecording_isAppliedBeforeAudioStreamStarts() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+
+        // Act.
+        val recording =
+            startRecordingWithAudio(recorder) {
+                withPreferredMicrophoneDirection(MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER)
+            }
+        idle(recorder)
+
+        // Assert.
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredMicrophoneDirectionAtStart)
+            .isEqualTo(MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER)
+        recording.close()
+    }
+
+    @Test
+    fun setPreferredMicrophoneDirection_whileRecording_isAppliedToAudioStream() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val recording = startRecordingWithAudio(recorder)
+        idle(recorder)
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+
+        // Act.
+        recording.setPreferredMicrophoneDirection(MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER)
+        idle(recorder)
+
+        // Assert: the default direction is applied when the audio source starts, then the new
+        // direction.
+        audioStream.verifySetPreferredMicrophoneDirectionCall(
+            CallTimes(2),
+            VERIFY_AUDIO_STREAM_TIMEOUT_MS,
+        )
+        assertThat(audioStream.microphoneDirectionHistory)
+            .containsExactly(
+                MicrophoneDirection.MIC_DIRECTION_UNSPECIFIED,
+                MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER,
+            )
+            .inOrder()
+        recording.close()
+    }
+
+    @Test
+    fun preferredMicrophoneDirection_isResetForFollowingRecording() {
+        // Arrange: finalize a recording with a preferred microphone direction.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val events1 = Collections.synchronizedList(mutableListOf<VideoRecordEvent>())
+        val recording1 =
+            startRecordingWithAudio(recorder, events1) {
+                withPreferredMicrophoneDirection(MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER)
+            }
+        idle(recorder)
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        recording1.stop()
+        val deadline = TimeSource.Monotonic.markNow() + VERIFY_AUDIO_STREAM_TIMEOUT_MS.milliseconds
+        while (
+            synchronized(events1) { events1.none { it is VideoRecordEvent.Finalize } } &&
+                !deadline.hasPassedNow()
+        ) {
+            idle(recorder)
+        }
+        assertThat(synchronized(events1) { events1.lastOrNull() })
+            .isInstanceOf(VideoRecordEvent.Finalize::class.java)
+
+        // Act: start a recording with the default direction.
+        val recording2 = startRecordingWithAudio(recorder)
+        idle(recorder)
+
+        // Assert.
+        audioStream.verifyStartCall(CallTimes(2), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredMicrophoneDirectionAtStart)
+            .isEqualTo(MicrophoneDirection.MIC_DIRECTION_UNSPECIFIED)
+        recording2.close()
+    }
+
+    @Test
+    fun preferredMicrophoneFieldDimension_withPendingRecording_isAppliedBeforeAudioStreamStarts() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+
+        // Act.
+        val recording =
+            startRecordingWithAudio(recorder) { withPreferredMicrophoneFieldDimension(0.5f) }
+        idle(recorder)
+
+        // Assert.
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredMicrophoneFieldDimensionAtStart).isEqualTo(0.5f)
+        recording.close()
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_whileRecording_isAppliedToAudioStream() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val recording = startRecordingWithAudio(recorder)
+        idle(recorder)
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+
+        // Act.
+        recording.setPreferredMicrophoneFieldDimension(-1f)
+        idle(recorder)
+
+        // Assert: Recorder forwards the default field dimension when the audio source starts,
+        // then the new field dimension.
+        audioStream.verifySetPreferredMicrophoneFieldDimensionCall(
+            CallTimes(2),
+            VERIFY_AUDIO_STREAM_TIMEOUT_MS,
+        )
+        assertThat(audioStream.microphoneFieldDimensionHistory).containsExactly(0f, -1f).inOrder()
+        recording.close()
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_outOfRange_throwsException() {
+        val recorder = createRecorder()
+        val recording = startRecordingWithAudio(recorder)
+
+        for (zoom in
+            listOf(-1.1f, 1.1f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                recording.setPreferredMicrophoneFieldDimension(zoom)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                recorder
+                    .prepareRecording(context, createFileOutputOptions())
+                    .withPreferredMicrophoneFieldDimension(zoom)
+            }
+        }
+        recording.close()
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_boundaryValues_areAccepted() {
+        val recorder = createRecorder()
+        val recording = startRecordingWithAudio(recorder)
+
+        for (zoom in listOf(-1f, 1f)) {
+            recording.setPreferredMicrophoneFieldDimension(zoom)
+            recorder
+                .prepareRecording(context, createFileOutputOptions())
+                .withPreferredMicrophoneFieldDimension(zoom)
+        }
+        recording.close()
+    }
+
+    @Test
+    fun preferredMicrophoneFieldDimension_isResetForFollowingRecording() {
+        // Arrange: finalize a recording with a preferred microphone field dimension.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val events1 = Collections.synchronizedList(mutableListOf<VideoRecordEvent>())
+        val recording1 =
+            startRecordingWithAudio(recorder, events1) {
+                withPreferredMicrophoneFieldDimension(0.5f)
+            }
+        idle(recorder)
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredMicrophoneFieldDimensionAtStart).isEqualTo(0.5f)
+        recording1.stop()
+        val deadline = TimeSource.Monotonic.markNow() + VERIFY_AUDIO_STREAM_TIMEOUT_MS.milliseconds
+        while (
+            synchronized(events1) { events1.none { it is VideoRecordEvent.Finalize } } &&
+                !deadline.hasPassedNow()
+        ) {
+            idle(recorder)
+        }
+        assertThat(synchronized(events1) { events1.lastOrNull() })
+            .isInstanceOf(VideoRecordEvent.Finalize::class.java)
+
+        // Act: start a recording with the default field dimension.
+        val recording2 = startRecordingWithAudio(recorder)
+        idle(recorder)
+
+        // Assert.
+        audioStream.verifyStartCall(CallTimes(2), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredMicrophoneFieldDimensionAtStart).isEqualTo(0f)
+        recording2.close()
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_afterStopped_throwsException() {
+        val recorder = createRecorder()
+        val recording = startRecordingWithAudio(recorder)
+        recording.stop()
+
+        assertThrows(IllegalStateException::class.java) {
+            recording.setPreferredMicrophoneFieldDimension(0.5f)
+        }
+    }
+
+    @Test
+    fun setPreferredMicrophoneDirection_afterStopped_throwsException() {
+        val recorder = createRecorder()
+        val recording = startRecordingWithAudio(recorder)
+        recording.stop()
+
+        assertThrows(IllegalStateException::class.java) {
+            recording.setPreferredMicrophoneDirection(
+                MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER
+            )
+        }
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun setPreferredAudioDevice_whileRecording_isAppliedToAudioStream() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val recording = startRecordingWithAudio(recorder)
+        idle(recorder)
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        val device = createAudioDevice(AudioDeviceInfo.TYPE_USB_DEVICE)
+
+        // Act.
+        recording.setPreferredAudioDevice(device)
+        idle(recorder)
+
+        // Assert: the default (null) preference is applied when the audio source starts, then
+        // the new preference. Null calls aren't counted by verifySetPreferredDeviceCall.
+        audioStream.verifySetPreferredDeviceCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        assertThat(audioStream.preferredDeviceHistory).containsExactly(null, device).inOrder()
+        recording.close()
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun routedAudioDevice_isNotReportedForFollowingRecordingWithoutAudio() {
+        // Arrange: report a routed device during a recording with audio.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val usbMic = createAudioDevice(AudioDeviceInfo.TYPE_USB_DEVICE)
+        val recording1 = createRecording(recorder, withAudio = true).startAndVerify().sendFrames()
+        audioStream.notifyRoutedDevice(usbMic)
+        idle(recorder)
+        assertThat(recorder.mRoutedAudioDevice).isSameInstanceAs(usbMic)
+        recording1.stopAndVerify()
+
+        // Act: the routed device changes between recordings and during a recording without
+        // audio.
+        audioStream.notifyRoutedDevice(createAudioDevice(AudioDeviceInfo.TYPE_BUILTIN_MIC))
+        idle(recorder)
+        val recording2 = createRecording(recorder, withAudio = false).startAndVerify().sendFrames()
+        audioStream.notifyRoutedDevice(usbMic)
+        idle(recorder)
+
+        // Assert.
+        assertThat(recorder.mRoutedAudioDevice).isNull()
+        recording2.stopAndVerify()
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun routedAudioDevice_isClearedOnAudioSourceError() {
+        // Arrange.
+        val failRead = AtomicBoolean(false)
+        val audioStream = createFakeAudioStream(readFailureProvider = { failRead.get() })
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val recording = createRecording(recorder, withAudio = true).startAndVerify().sendFrames()
+        audioStream.notifyRoutedDevice(createAudioDevice(AudioDeviceInfo.TYPE_USB_DEVICE))
+        idle(recorder)
+        assertThat(recorder.mRoutedAudioDevice).isNotNull()
+
+        // Act: the audio stream fails to read, then reports another routed device.
+        failRead.set(true)
+        waitForAudioState(recorder, AudioState.ERROR_SOURCE)
+        audioStream.notifyRoutedDevice(createAudioDevice(AudioDeviceInfo.TYPE_BUILTIN_MIC))
+        idle(recorder)
+
+        // Assert.
+        assertThat(recorder.mAudioState).isEqualTo(AudioState.ERROR_SOURCE)
+        assertThat(recorder.mRoutedAudioDevice).isNull()
+        recording.sendFrames().stopAndVerify()
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun routedAudioDeviceChanged_isReportedInAudioStats() {
+        // Arrange.
+        val audioStream = createFakeAudioStream()
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val events = Collections.synchronizedList(mutableListOf<VideoRecordEvent>())
+        val recording = startRecordingWithAudio(recorder, events)
+        idle(recorder)
+        audioStream.verifyStartCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+        val device = createAudioDevice(AudioDeviceInfo.TYPE_USB_DEVICE)
+
+        // Act.
+        audioStream.notifyRoutedDevice(device)
+        idle(recorder)
+
+        // Assert.
+        val routedDevices =
+            synchronized(events) {
+                events.filterIsInstance<Status>().map {
+                    it.recordingStats.audioStats.routedAudioDevice
+                }
+            }
+        assertThat(routedDevices).contains(device)
+        recording.close()
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun setPreferredAudioDevice_withOutputDevice_throwsException() {
+        val recorder = createRecorder()
+        val outputDevice = createAudioDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val recording = startRecordingWithAudio(recorder)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            recording.setPreferredAudioDevice(outputDevice)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            recorder
+                .prepareRecording(context, createFileOutputOptions())
+                .withPreferredAudioDevice(outputDevice)
+        }
+        recording.close()
+    }
+
+    @Test
+    @Config(shadows = [ShadowInputAudioDeviceInfo::class])
+    fun setPreferredAudioDevice_afterStopped_throwsException() {
+        val recorder = createRecorder()
+        val recording = startRecordingWithAudio(recorder)
+        recording.stop()
+
+        assertThrows(IllegalStateException::class.java) {
+            recording.setPreferredAudioDevice(createAudioDevice(AudioDeviceInfo.TYPE_USB_DEVICE))
+        }
     }
 
     @Test
@@ -1903,18 +2317,18 @@ class RecorderTest {
 
     @Test
     fun getVideoCapabilitiesStabilizationSupportIsCorrect_whenNotSupportedInExtensions() {
-        val cameraInfo = FakeCameraInfoInternal().apply { isVideoStabilizationSupported = true }
-        val sessionProcessor =
-            FakeSessionProcessor(
-                extensionSpecificChars =
-                    listOf(
-                        android.util.Pair(
-                            CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-                            intArrayOf(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_OFF),
-                        )
-                    )
-            )
-        val cameraConfig = FakeCameraConfig(sessionProcessor = sessionProcessor)
+        val cameraInfo =
+            FakeCameraInfoInternal().apply {
+                isVideoStabilizationSupported = true
+                setCameraExtensionCapabilities(
+                    CameraExtensionMode.BOKEH,
+                    FakeCameraExtensionCapabilities(
+                        extensionAvailableStabilizationModes =
+                            intArrayOf(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                    ),
+                )
+            }
+        val cameraConfig = FakeCameraConfig(extensionMode = CameraExtensionMode.BOKEH)
         val adapterCameraInfo = AdapterCameraInfo(cameraInfo, cameraConfig)
         val capabilities = Recorder.getVideoCapabilities(adapterCameraInfo)
 
@@ -1923,18 +2337,18 @@ class RecorderTest {
 
     @Test
     fun getVideoCapabilitiesStabilizationSupportIsCorrect_whenSupportedInExtensions() {
-        val cameraInfo = FakeCameraInfoInternal().apply { isVideoStabilizationSupported = false }
-        val sessionProcessor =
-            FakeSessionProcessor(
-                extensionSpecificChars =
-                    listOf(
-                        android.util.Pair(
-                            CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-                            intArrayOf(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON),
-                        )
-                    )
-            )
-        val cameraConfig = FakeCameraConfig(sessionProcessor = sessionProcessor)
+        val cameraInfo =
+            FakeCameraInfoInternal().apply {
+                isVideoStabilizationSupported = false
+                setCameraExtensionCapabilities(
+                    CameraExtensionMode.BOKEH,
+                    FakeCameraExtensionCapabilities(
+                        extensionAvailableStabilizationModes =
+                            intArrayOf(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+                    ),
+                )
+            }
+        val cameraConfig = FakeCameraConfig(extensionMode = CameraExtensionMode.BOKEH)
         val adapterCameraInfo = AdapterCameraInfo(cameraInfo, cameraConfig)
         val capabilities = Recorder.getVideoCapabilities(adapterCameraInfo)
 
@@ -2102,6 +2516,69 @@ class RecorderTest {
 
         // Assert: the audio source is stopped rather than left streaming.
         audioStream.verifyStopCall(CallTimes(1), VERIFY_AUDIO_STREAM_TIMEOUT_MS)
+    }
+
+    @Test
+    fun audioStreamReadErrorAfterMuxerStarted_recordingProceedsWithoutAudioAndFinalizes() {
+        // Arrange: start the muxer with an audio track.
+        val failRead = AtomicBoolean(false)
+        val audioStream = createFakeAudioStream(readFailureProvider = { failRead.get() })
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val recording = createRecording(recorder, withAudio = true).startAndVerify().sendFrames()
+        assertThat(recorder.mAudioTrackIndex).isNotNull()
+
+        // Act: the audio stream fails to read, e.g. when the AudioRecord becomes invalid and
+        // can't be restored.
+        failRead.set(true)
+        waitForAudioState(recorder, AudioState.ERROR_SOURCE)
+
+        // Assert: the error is reported, the audio data still produced by the audio encoder isn't
+        // written, and the recording can still be stopped.
+        assertThat(recorder.mAudioState).isEqualTo(AudioState.ERROR_SOURCE)
+        val recordingAudioBytes = recorder.mRecordingAudioBytes
+        checkNotNull(latestAudioEncoder).sendEncodedData(size = 512, isKeyFrame = false)
+        idle(recorder)
+        assertThat(recorder.mRecordingAudioBytes).isEqualTo(recordingAudioBytes)
+        recording.sendFrames().stopAndVerify()
+    }
+
+    @Test
+    fun audioStreamReadErrorBeforeMuxerStarted_recordingProceedsWithoutAudioAndFinalizes() {
+        // Arrange: cache audio data before the muxer is started, since no video frame is sent.
+        val failRead = AtomicBoolean(false)
+        val audioStream = createFakeAudioStream(readFailureProvider = { failRead.get() })
+        val recorder = createRecorder(audioStreamFactory = { _, _ -> audioStream })
+        val recording = createRecording(recorder, withAudio = true).startAndVerify()
+        val audioEncoder = checkNotNull(latestAudioEncoder)
+        audioEncoder.sendEncodedData(size = 512, isKeyFrame = false)
+        idle(recorder)
+        assertThat(recorder.mPendingAudioRingBuffer.isEmpty).isFalse()
+
+        // Act: the audio stream fails to read.
+        failRead.set(true)
+        waitForAudioState(recorder, AudioState.ERROR_SOURCE)
+
+        // Assert: the cached audio data is dropped, and so is the audio data still produced by
+        // the audio encoder.
+        assertThat(recorder.mAudioState).isEqualTo(AudioState.ERROR_SOURCE)
+        assertThat(recorder.mPendingAudioRingBuffer.isEmpty).isTrue()
+        audioEncoder.sendEncodedData(size = 512, isKeyFrame = false)
+        idle(recorder)
+        assertThat(recorder.mPendingAudioRingBuffer.isEmpty).isTrue()
+
+        // Assert: the muxer is started without an audio track and the recording can be stopped.
+        recording.sendFrames()
+        assertThat(recorder.mAudioTrackIndex).isNull()
+        recording.stopAndVerify()
+    }
+
+    private fun waitForAudioState(recorder: Recorder, audioState: AudioState) {
+        // Use TimeSource.Monotonic rather than SystemClock.uptimeMillis(), which does not advance
+        // in Robolectric's paused looper mode while draining idle(recorder).
+        val deadline = TimeSource.Monotonic.markNow() + VERIFY_AUDIO_STREAM_TIMEOUT_MS.milliseconds
+        while (recorder.mAudioState != audioState && !deadline.hasPassedNow()) {
+            idle(recorder)
+        }
     }
 
     @Test
@@ -2871,6 +3348,7 @@ class RecorderTest {
         requiredFreeStorageBytes: Long? = null,
         audioProcessors: List<AudioProcessor>? = null,
         targetAudioSampleRate: Int? = null,
+        audioPrivacySensitive: Boolean? = null,
     ): Recorder {
         val defaultVideoEncoderFactory = FakeVideoEncoderFactory { _, config ->
             FakeEncoder(
@@ -2907,6 +3385,7 @@ class RecorderTest {
                     requiredFreeStorageBytes?.let { setRequiredFreeStorageBytes(it) }
                     audioProcessors?.let { setAudioProcessors(it) }
                     targetAudioSampleRate?.let { setTargetAudioSampleRate(it) }
+                    audioPrivacySensitive?.let { setAudioPrivacySensitive(it) }
                 }
                 .build()
                 .apply {
@@ -2950,6 +3429,21 @@ class RecorderTest {
             asPersistentRecording = asPersistentRecording,
         )
 
+    @SuppressLint("MissingPermission")
+    private fun startRecordingWithAudio(
+        recorder: Recorder,
+        events: MutableList<VideoRecordEvent> = mutableListOf(),
+        configure: PendingRecording.() -> Unit = {},
+    ): androidx.camera.video.Recording =
+        recorder
+            .prepareRecording(context, createFileOutputOptions())
+            .withAudioEnabled()
+            .apply(configure)
+            .start(directExecutor()) { events.add(it) }
+
+    private fun createAudioDevice(type: Int): AudioDeviceInfo =
+        AudioDeviceInfoBuilder.newBuilder().setType(type).build()
+
     private fun idle(recorder: Recorder) {
         idleMainLooper()
         recorder.mAudioSource?.let { audioSource ->
@@ -2987,13 +3481,16 @@ class RecorderTest {
         return this
     }
 
-    private fun createFakeAudioStream(): FakeAudioStream =
+    private fun createFakeAudioStream(
+        readFailureProvider: (index: Int) -> Boolean = { false }
+    ): FakeAudioStream =
         FakeAudioStream(
             audioDataProvider = { index ->
                 val byteBuffer = ByteBuffer.allocate(1024).put(0, 10.toByte())
                 FakeAudioStream.AudioData(byteBuffer, index * 10_000_000L)
             },
             readDelayMs = 1,
+            readFailureProvider = readFailureProvider,
         )
 
     private class NoOpAudioProcessor : PassthroughAudioProcessor() {
@@ -3043,6 +3540,18 @@ class RecorderTest {
                 delegate.release()
             }
         }
+    }
+
+    /**
+     * Makes [AudioDeviceInfo.isSource] reflect the device type, since devices built by
+     * [AudioDeviceInfoBuilder] are never input devices.
+     */
+    @Implements(AudioDeviceInfo::class)
+    class ShadowInputAudioDeviceInfo {
+        @RealObject private lateinit var realAudioDeviceInfo: AudioDeviceInfo
+
+        @Implementation
+        fun isSource(): Boolean = realAudioDeviceInfo.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
     }
 
     private companion object {

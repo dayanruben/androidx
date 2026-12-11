@@ -1,5 +1,89 @@
 // Signature format: 5.0
 // - surface=public
+package androidx.appfunctions.evaluation.agent {
+
+  public abstract class AgentInteractionResult {
+    method @InaccessibleFromKotlin public final java.util.List<androidx.appfunctions.evaluation.model.LlmTurn> getTurns();
+    property public final java.util.List<androidx.appfunctions.evaluation.model.LlmTurn> turns;
+  }
+
+  public static final class AgentInteractionResult.Completed extends androidx.appfunctions.evaluation.agent.AgentInteractionResult {
+    ctor public AgentInteractionResult.Completed(java.util.List<? extends androidx.appfunctions.evaluation.model.LlmTurn> turns);
+  }
+
+  public static final class AgentInteractionResult.Failed extends androidx.appfunctions.evaluation.agent.AgentInteractionResult {
+    ctor public AgentInteractionResult.Failed(String errorMessage);
+    ctor @BytecodeOnly public AgentInteractionResult.Failed(String!, java.util.List!, int, kotlin.jvm.internal.DefaultConstructorMarker!);
+    ctor public AgentInteractionResult.Failed(String errorMessage, optional java.util.List<? extends androidx.appfunctions.evaluation.model.LlmTurn> turns);
+    method @InaccessibleFromKotlin public String getErrorMessage();
+    property public String errorMessage;
+  }
+
+  public static final class AgentInteractionResult.MaxStepsReached extends androidx.appfunctions.evaluation.agent.AgentInteractionResult {
+    ctor public AgentInteractionResult.MaxStepsReached(java.util.List<? extends androidx.appfunctions.evaluation.model.LlmTurn> turns);
+  }
+
+  public final class AppFunctionAgent {
+    method @InaccessibleFromKotlin public androidx.appfunctions.AppFunctionManager getAppFunctionManager();
+    method @InaccessibleFromKotlin public androidx.appfunctions.AppFunctionSearchSpec getAppFunctionSearchSpec();
+    method @InaccessibleFromKotlin @IntRange(from=1L) public int getMaxSteps();
+    method @InaccessibleFromKotlin public androidx.appfunctions.evaluation.model.LlmModel getModel();
+    method public suspend Object? interact(String prompt, kotlin.coroutines.Continuation<? super androidx.appfunctions.evaluation.agent.AgentInteractionResult>);
+    property public androidx.appfunctions.AppFunctionManager appFunctionManager;
+    property public androidx.appfunctions.AppFunctionSearchSpec appFunctionSearchSpec;
+    property @IntRange(from=1L) public int maxSteps;
+    property public androidx.appfunctions.evaluation.model.LlmModel model;
+  }
+
+  public static final class AppFunctionAgent.Builder {
+    ctor public AppFunctionAgent.Builder(androidx.appfunctions.evaluation.model.LlmModel model, androidx.appfunctions.AppFunctionManager appFunctionManager);
+    method public androidx.appfunctions.evaluation.agent.AppFunctionAgent build();
+    method public androidx.appfunctions.evaluation.agent.AppFunctionAgent.Builder setAppFunctionSearchSpec(androidx.appfunctions.AppFunctionSearchSpec appFunctionSearchSpec);
+    method public androidx.appfunctions.evaluation.agent.AppFunctionAgent.Builder setMaxSteps(@IntRange(from=1L) int maxSteps);
+  }
+
+}
+
+package androidx.appfunctions.evaluation.metric {
+
+  @kotlin.jvm.JvmInline public final value class AppFunctionCallMatchMode {
+    method @BytecodeOnly public static androidx.appfunctions.evaluation.metric.AppFunctionCallMatchMode! box-impl(int);
+    method @BytecodeOnly public int unbox-impl();
+    field public static final androidx.appfunctions.evaluation.metric.AppFunctionCallMatchMode.Companion Companion;
+  }
+
+  public static final class AppFunctionCallMatchMode.Companion {
+    method @BytecodeOnly public int getAnyOrder-SmzkY9g();
+    method @BytecodeOnly public int getExact-SmzkY9g();
+    method @BytecodeOnly public int getInOrder-SmzkY9g();
+    property public androidx.appfunctions.evaluation.metric.AppFunctionCallMatchMode AnyOrder;
+    property public androidx.appfunctions.evaluation.metric.AppFunctionCallMatchMode Exact;
+    property public androidx.appfunctions.evaluation.metric.AppFunctionCallMatchMode InOrder;
+  }
+
+  public abstract class MetricResult {
+  }
+
+  public static final class MetricResult.Error extends androidx.appfunctions.evaluation.metric.MetricResult {
+    ctor public MetricResult.Error(String errorMessage);
+    method @InaccessibleFromKotlin public String getErrorMessage();
+    property public String errorMessage;
+  }
+
+  public static final class MetricResult.Fail extends androidx.appfunctions.evaluation.metric.MetricResult {
+    ctor public MetricResult.Fail();
+    ctor public MetricResult.Fail(optional String? reason);
+    ctor @BytecodeOnly public MetricResult.Fail(String!, int, kotlin.jvm.internal.DefaultConstructorMarker!);
+    method @InaccessibleFromKotlin public String? getReason();
+    property public String? reason;
+  }
+
+  public static final class MetricResult.Pass extends androidx.appfunctions.evaluation.metric.MetricResult {
+    ctor public MetricResult.Pass();
+  }
+
+}
+
 package androidx.appfunctions.evaluation.model {
 
   @kotlin.jvm.JvmInline public final value class LlmErrorType {

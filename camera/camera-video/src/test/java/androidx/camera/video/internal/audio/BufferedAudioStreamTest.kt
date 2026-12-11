@@ -18,6 +18,7 @@ package androidx.camera.video.internal.audio
 
 import android.media.AudioFormat
 import android.media.MediaRecorder
+import android.media.MicrophoneDirection
 import androidx.camera.core.impl.utils.executor.CameraXExecutors
 import androidx.camera.testing.impl.mocks.helpers.CallTimes
 import androidx.camera.testing.impl.mocks.helpers.CallTimesAtLeast
@@ -25,7 +26,9 @@ import com.google.common.truth.Truth.assertThat
 import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
@@ -113,6 +116,71 @@ class BufferedAudioStreamTest {
         assertThrows(IllegalStateException::class.java) {
             bufferedAudioStream.setCallback(audioStreamCallback, CameraXExecutors.ioExecutor())
         }
+    }
+
+    @Test
+    fun setPreferredMicrophoneDirection_isForwardedToAudioStream() {
+        bufferedAudioStream.setPreferredMicrophoneDirection(
+            MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER
+        )
+
+        baseAudioStream.verifySetPreferredMicrophoneDirectionCall(CallTimes(1), COMMON_TIMEOUT_MS)
+        assertThat(baseAudioStream.preferredMicrophoneDirection)
+            .isEqualTo(MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER)
+    }
+
+    @Test
+    fun setPreferredMicrophoneDirectionAfterReleased_throwException() {
+        bufferedAudioStream.release()
+        assertThrows(IllegalStateException::class.java) {
+            bufferedAudioStream.setPreferredMicrophoneDirection(
+                MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER
+            )
+        }
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_frequentUpdates_onlyLatestIsApplied() {
+        // Arrange: block the producer executor with a direction update.
+        val unblock = CountDownLatch(1)
+        baseAudioStream.onSetPreferredMicrophoneDirection = {
+            baseAudioStream.onSetPreferredMicrophoneDirection = null
+            unblock.await(COMMON_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }
+        bufferedAudioStream.setPreferredMicrophoneDirection(
+            MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER
+        )
+
+        // Act: update the field dimension while the producer executor is blocked.
+        for (zoom in listOf(0.1f, 0.2f, 0.3f, 0.4f)) {
+            bufferedAudioStream.setPreferredMicrophoneFieldDimension(zoom)
+        }
+        unblock.countDown()
+
+        // Assert: only the latest value is applied.
+        baseAudioStream.verifySetPreferredMicrophoneFieldDimensionCall(
+            CallTimes(1),
+            COMMON_TIMEOUT_MS,
+        )
+        assertThat(baseAudioStream.microphoneFieldDimensionHistory).containsExactly(0.4f)
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_outOfRange_throwException() {
+        assertThrows(IllegalArgumentException::class.java) {
+            bufferedAudioStream.setPreferredMicrophoneFieldDimension(1.1f)
+        }
+    }
+
+    @Test
+    fun setPreferredMicrophoneFieldDimension_isForwardedToAudioStream() {
+        bufferedAudioStream.setPreferredMicrophoneFieldDimension(0.5f)
+
+        baseAudioStream.verifySetPreferredMicrophoneFieldDimensionCall(
+            CallTimes(1),
+            COMMON_TIMEOUT_MS,
+        )
+        assertThat(baseAudioStream.preferredMicrophoneFieldDimension).isEqualTo(0.5f)
     }
 
     @Test
@@ -292,6 +360,154 @@ class BufferedAudioStreamTest {
             byteBuffer.clear()
             this.readAndVerify(byteBuffer)
         }
+    }
+
+    @Test
+    fun readError_throwsAfterCollectedData() {
+        // Arrange: the underlying audio stream fails from the third read.
+        bufferedAudioStream.release()
+        baseAudioStream =
+            FakeAudioStream(
+                createAudioDataProvider(),
+                readFailureProvider = { index -> index >= 2 },
+            )
+        bufferedAudioStream = BufferedAudioStream(baseAudioStream, audioSettings)
+        val destination = ByteBuffer.allocate(SOURCE_BYTE_BUFFER_CAPACITY)
+
+        // Act.
+        bufferedAudioStream.start()
+
+        // Assert: the collected data is read first, then the error is thrown for every read.
+        bufferedAudioStream.readAndVerify(destination)
+        bufferedAudioStream.readAndVerify(destination)
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(destination)
+        }
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(destination)
+        }
+    }
+
+    @Test
+    fun readError_stopsReadingUnderlyingAudioStream() {
+        // Arrange.
+        bufferedAudioStream.release()
+        baseAudioStream = FakeAudioStream(createAudioDataProvider(), readFailureProvider = { true })
+        bufferedAudioStream = BufferedAudioStream(baseAudioStream, audioSettings)
+
+        // Act.
+        bufferedAudioStream.start()
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(byteBuffer)
+        }
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(byteBuffer)
+        }
+
+        // Assert: the underlying audio stream isn't read again after the failed read. The audio
+        // data collection is stopped before the failure is thrown, so no read can follow it.
+        baseAudioStream.verifyReadCall(CallTimes(1))
+    }
+
+    @Test
+    fun unexpectedExceptionFromRead_throwsAudioStreamException() {
+        // Arrange: the underlying audio stream throws an unexpected exception from read().
+        bufferedAudioStream.release()
+        val exception = IllegalStateException("Unexpected exception on purpose.")
+        baseAudioStream =
+            FakeAudioStream(createAudioDataProvider(), readRuntimeExceptionProvider = { exception })
+        bufferedAudioStream = BufferedAudioStream(baseAudioStream, audioSettings)
+
+        // Act.
+        bufferedAudioStream.start()
+
+        // Assert: the read fails instead of waiting for audio data forever.
+        val readFailure =
+            assertThrows(AudioStream.AudioStreamException::class.java) {
+                bufferedAudioStream.read(byteBuffer)
+            }
+        assertThat(readFailure).hasCauseThat().isSameInstanceAs(exception)
+    }
+
+    @Test
+    fun readPacketSizeMismatch_throwsAudioStreamException() {
+        // Arrange: the underlying audio stream reports a packet size that doesn't match the data
+        // written to the buffer.
+        bufferedAudioStream.release()
+        baseAudioStream = FakeAudioStream(createAudioDataProvider())
+        val mismatchedAudioStream =
+            object : AudioStream by baseAudioStream {
+                override fun read(byteBuffer: ByteBuffer): AudioStream.PacketInfo {
+                    val packetInfo = baseAudioStream.read(byteBuffer)
+                    return AudioStream.PacketInfo.of(
+                        packetInfo.sizeInBytes + 1,
+                        packetInfo.timestampNs,
+                    )
+                }
+            }
+        bufferedAudioStream = BufferedAudioStream(mismatchedAudioStream, audioSettings)
+
+        // Act.
+        bufferedAudioStream.start()
+
+        // Assert: the read fails instead of waiting for audio data forever.
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(byteBuffer)
+        }
+    }
+
+    @Test
+    fun consecutiveEmptyReads_throwAudioStreamException() {
+        // Arrange: the underlying audio stream never provides data.
+        bufferedAudioStream.release()
+        baseAudioStream =
+            FakeAudioStream(
+                { index -> FakeAudioStream.AudioData(ByteBuffer.allocate(0), index.toLong()) },
+                // Avoid busy reading until the empty read duration limit is reached.
+                readDelayMs = 10,
+            )
+        bufferedAudioStream = BufferedAudioStream(baseAudioStream, audioSettings)
+
+        // Act.
+        bufferedAudioStream.start()
+
+        // Assert: the read fails instead of reading the audio stream forever.
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(byteBuffer)
+        }
+    }
+
+    @Test
+    fun readWithBufferSmallerThanFrame_keepsReadingAudioStream() {
+        // Arrange: a destination that can't hold a frame.
+        bufferedAudioStream.start()
+        bufferedAudioStream.read(ByteBuffer.allocate(0))
+
+        // Assert: the audio data is still collected with the previous buffer size.
+        bufferedAudioStream.verifyMultipleReads(10, byteBuffer)
+    }
+
+    @Test
+    fun restartAfterReadError_canReadAudioStream() {
+        // Arrange: the underlying audio stream fails only on the first read.
+        bufferedAudioStream.release()
+        baseAudioStream =
+            FakeAudioStream(
+                createAudioDataProvider(),
+                readFailureProvider = { index -> index == 0 },
+            )
+        bufferedAudioStream = BufferedAudioStream(baseAudioStream, audioSettings)
+        bufferedAudioStream.start()
+        assertThrows(AudioStream.AudioStreamException::class.java) {
+            bufferedAudioStream.read(byteBuffer)
+        }
+
+        // Act.
+        bufferedAudioStream.stop()
+        bufferedAudioStream.start()
+
+        // Assert.
+        bufferedAudioStream.verifyMultipleReads(10, byteBuffer)
     }
 
     private fun AudioStream.readAndVerify(byteBuffer: ByteBuffer) {

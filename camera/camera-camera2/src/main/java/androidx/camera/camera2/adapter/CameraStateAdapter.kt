@@ -29,11 +29,13 @@ import androidx.camera.camera2.pipe.GraphState.GraphStateStarting
 import androidx.camera.camera2.pipe.GraphState.GraphStateStopped
 import androidx.camera.camera2.pipe.GraphState.GraphStateStopping
 import androidx.camera.core.CameraState
+import androidx.camera.core.impl.CameraExtensionMode
 import androidx.camera.core.impl.CameraInternal
 import androidx.camera.core.impl.LiveDataObservable
 import androidx.core.util.Consumer
 import androidx.lifecycle.MutableLiveData
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeoutException
 import javax.inject.Inject
 
 @CameraScope
@@ -49,9 +51,14 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
 
     @GuardedBy("lock") private var closedGraph: CameraGraph? = null
 
+    @GuardedBy("lock") private var currentGraphExtensionMode: Int = CameraExtensionMode.NONE
+
     @GuardedBy("lock") private var currentCameraInternalState = CameraInternal.State.CLOSED
 
     @GuardedBy("lock") private var currentCameraStateError: CameraState.StateError? = null
+
+    // The error of a Surface setup timeout of currentGraph, which can then no longer open.
+    @GuardedBy("lock") private var surfaceSetupTimeoutError: CameraState.StateError? = null
 
     @GuardedBy("lock") private var isRemoved = false
 
@@ -77,23 +84,32 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
             isRemoved = true
             currentCameraInternalState = CameraInternal.State.CLOSED
             currentCameraStateError = error
-            postCameraState(currentCameraInternalState, currentCameraStateError)
 
-            // Clear the graph reference as it's no longer valid.
+            // Clear graph state and extension mode before notifying synchronous state listeners.
             currentGraph = null
             closedGraph = null
+            currentGraphExtensionMode = CameraExtensionMode.NONE
+            surfaceSetupTimeoutError = null
+            sessionLifecycleAdapter.setActiveExtensionMode(CameraExtensionMode.NONE)
+            postCameraState(currentCameraInternalState, currentCameraStateError)
         }
     }
 
-    public fun onGraphUpdated(cameraGraph: CameraGraph): Unit =
+    public fun onGraphUpdated(
+        cameraGraph: CameraGraph,
+        extensionMode: Int = CameraExtensionMode.NONE,
+    ): Unit =
         synchronized(lock) {
             Camera2Logger.debug { "Camera graph updated from $currentGraph to $cameraGraph" }
+            currentGraph = cameraGraph
+            closedGraph = null
+            currentGraphExtensionMode = extensionMode
+            surfaceSetupTimeoutError = null
+            sessionLifecycleAdapter.setActiveExtensionMode(CameraExtensionMode.NONE)
             if (currentCameraInternalState != CameraInternal.State.CLOSED) {
                 postCameraState(CameraInternal.State.CLOSING)
                 postCameraState(CameraInternal.State.CLOSED)
             }
-            currentGraph = cameraGraph
-            closedGraph = null
             currentCameraInternalState = CameraInternal.State.CLOSED
             currentCameraStateError = null
         }
@@ -105,6 +121,7 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
     public fun onGraphClosed(cameraGraph: CameraGraph): Unit =
         synchronized(lock) {
             if (currentGraph == cameraGraph) {
+                sessionLifecycleAdapter.setActiveExtensionMode(CameraExtensionMode.NONE)
                 val wasClosed = currentCameraInternalState == CameraInternal.State.CLOSED
                 // If we are still in a non-closed state, force a transition to CLOSED.
                 if (!wasClosed) {
@@ -116,10 +133,13 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
                 if (wasClosed) {
                     currentGraph = null
                     closedGraph = null
+                    currentGraphExtensionMode = CameraExtensionMode.NONE
                 } else {
                     closedGraph = cameraGraph
                 }
                 currentCameraInternalState = CameraInternal.State.CLOSED
+                currentCameraStateError = null
+                surfaceSetupTimeoutError = null
             }
         }
 
@@ -132,6 +152,24 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
             }
 
             Camera2Logger.debug { "$cameraGraph state updated to $graphState" }
+            if (cameraGraph == currentGraph) {
+                when (graphState) {
+                    GraphStateStarted -> {
+                        val activeMode =
+                            if (closedGraph != cameraGraph) {
+                                currentGraphExtensionMode
+                            } else {
+                                CameraExtensionMode.NONE
+                            }
+                        sessionLifecycleAdapter.setActiveExtensionMode(activeMode)
+                    }
+                    GraphStateStopped,
+                    is GraphStateError -> {
+                        sessionLifecycleAdapter.setActiveExtensionMode(CameraExtensionMode.NONE)
+                    }
+                    else -> {}
+                }
+            }
             handleStateTransition(cameraGraph, graphState)
             if (cameraGraph == currentGraph) {
                 sessionLifecycleAdapter.dispatchSessionLifecycle(graphState)
@@ -142,11 +180,63 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
                 }
                 if (currentGraph == cameraGraph) {
                     currentGraph = null
+                    currentGraphExtensionMode = CameraExtensionMode.NONE
                 }
                 closedGraph = null
             }
         }
     }
+
+    /**
+     * Reports that [cameraGraph] stopped waiting for the Surfaces of its streams, so its capture
+     * session can no longer be configured.
+     *
+     * This publishes a [CameraState.ERROR_STREAM_CONFIG] error caused by [cause] while the camera
+     * is waiting to open, and keeps reporting it until [cameraGraph] is closed or replaced. The
+     * report is ignored if [cameraGraph] is stale or closed, the camera is removed or already open,
+     * and it does not replace a critical error.
+     */
+    public fun onSurfaceSetupTimeout(cameraGraph: CameraGraph, cause: TimeoutException): Unit =
+        synchronized(lock) {
+            if (isRemoved || cameraGraph != currentGraph || cameraGraph == closedGraph) {
+                Camera2Logger.debug { "Ignored Surface setup timeout for stale $cameraGraph" }
+                return
+            }
+            if (currentCameraInternalState == CameraInternal.State.OPEN) {
+                Camera2Logger.debug {
+                    "Ignored Surface setup timeout in state $currentCameraInternalState"
+                }
+                return
+            }
+            surfaceSetupTimeoutError =
+                CameraState.StateError.create(CameraState.ERROR_STREAM_CONFIG, cause)
+            val error =
+                applySurfaceSetupTimeout(currentCameraInternalState, currentCameraStateError)
+            if (error != currentCameraStateError) {
+                currentCameraStateError = error
+                postCameraState(currentCameraInternalState, currentCameraStateError)
+            }
+        }
+
+    /**
+     * Returns the Surface setup timeout error instead of [error] while [state] is waiting to open,
+     * since the timed-out graph can no longer open even if the camera recovers from [error].
+     */
+    @GuardedBy("lock")
+    private fun applySurfaceSetupTimeout(
+        state: CameraInternal.State,
+        error: CameraState.StateError?,
+    ): CameraState.StateError? {
+        val timeoutError = surfaceSetupTimeoutError ?: return error
+        return if (state.isWaitingToOpen() && error?.type != CameraState.ErrorType.CRITICAL) {
+            timeoutError
+        } else {
+            error
+        }
+    }
+
+    private fun CameraInternal.State.isWaitingToOpen(): Boolean =
+        this == CameraInternal.State.OPENING || this == CameraInternal.State.PENDING_OPEN
 
     @GuardedBy("lock")
     private fun handleStateTransition(cameraGraph: CameraGraph, graphState: GraphState) {
@@ -181,12 +271,20 @@ constructor(private val sessionLifecycleAdapter: CameraSessionLifecycleAdapter) 
                 postCameraState(CameraInternal.State.OPENING)
             }
         }
-        currentCameraInternalState = nextComboState.state
-        currentCameraStateError = nextComboState.error
+        val nextState =
+            CombinedCameraState(
+                nextComboState.state,
+                applySurfaceSetupTimeout(nextComboState.state, nextComboState.error),
+            )
+        currentCameraInternalState = nextState.state
+        currentCameraStateError = nextState.error
+        if (nextState.state == CameraInternal.State.OPEN) {
+            surfaceSetupTimeoutError = null
+        }
 
         // Now that the current graph state is updated, post the latest states.
         Camera2Logger.debug {
-            "Updated current camera internal state: $currentCameraInternalState to $nextComboState"
+            "Updated current camera internal state: $currentCameraInternalState to $nextState"
         }
         postCameraState(currentCameraInternalState, currentCameraStateError)
     }
