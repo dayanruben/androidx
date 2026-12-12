@@ -31,6 +31,19 @@ import kotlinx.coroutines.Deferred
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public interface CameraControls3A {
     /**
+     * An immutable snapshot of the current 3A state tracked by CameraPipe.
+     *
+     * Reading this property is thread-safe and non-blocking (it does not acquire a session lock).
+     * For graph-level asynchronous 3A operations (such as [CameraGraph.update3A] or
+     * [FrameGraph.update3A]), updates are reflected once the queued operation acquires the session
+     * lock and executes.
+     *
+     * On a [CameraGraph.Session] or [FrameGraph.Session], reading this property after the session
+     * has been closed throws [IllegalStateException].
+     */
+    public val state3A: State3A
+
+    /**
      * Updates the camera's 3A (Auto-Exposure, Auto-Focus, and Auto-White Balance) settings.
      *
      * This method updates the camera device's repeating request with the appropriate parameters for
@@ -78,8 +91,8 @@ public interface CameraControls3A {
      *       released regardless of their prior state.
      *
      * If any of the requested modes ([aeMode], [afMode], [awbMode], [controlMode], or [flashMode])
-     * is not supported by the camera device, the returned [Deferred] completes immediately with
-     * [Result3A.Status.SUBMIT_FAILED] and the current 3A state is left unchanged.
+     * is not supported by the camera device, that mode is ignored (leaving the current value for
+     * that mode unchanged) while all other supported parameters in the call are still applied.
      *
      * @param frameLimit the maximum number of frames to wait before giving up waiting for the
      *   update to take effect. Defaults to [DEFAULT_FRAME_LIMIT].
@@ -141,8 +154,8 @@ public interface CameraControls3A {
      * Applies the given 3A parameters to the camera device but for only one frame.
      *
      * If any of the requested modes ([aeMode], [afMode], or [awbMode]) is not supported by the
-     * camera device, the returned [Deferred] completes immediately with
-     * [Result3A.Status.SUBMIT_FAILED].
+     * camera device, that mode is ignored while all other supported parameters in the call are
+     * still applied.
      *
      * @param frameLimit the maximum number of frames to wait before giving up waiting for the
      *   submitted parameters to be applied. Defaults to [DEFAULT_FRAME_LIMIT].

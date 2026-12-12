@@ -415,6 +415,30 @@ class FocusManagerTest {
     }
 
     @Test
+    fun `property listener without FOCUSED preserves FocusManager hasFocusableContent fast-path`() {
+        val doc = CoreDocument().useExperimental()
+        val buffer =
+            RemoteComposeBuffer().useExperimental().apply {
+                addRootStart()
+                addBoxStart(1, -1, 0, 0)
+                addPropertyBundleListenerOperation(PropertyKeys.PROPERTY_PRESSED)
+                addContainerEnd()
+                addContentStart()
+                addContainerEnd()
+                addContainerEnd()
+                addContainerEnd()
+            }
+
+        doc.initFromBuffer(buffer)
+
+        // The listener lazily attached an empty bundle to component 1, but because no bundle has
+        // PropertyKeys.FOCUSED, FocusManager keeps its O(1) fast-path disabled.
+        assertThat(doc.getComponent(1)!!.propertyBundle).isNotNull()
+        assertThat(doc.focusManager.hasFocusableContent()).isFalse()
+        assertThat(doc.focusManager.hasFocusableComponents()).isFalse()
+    }
+
+    @Test
     fun `moveFocus previous cycles backward in UI tree order and wraps around`() {
         val context = HeadlessRemoteContext()
         val (doc, lookups) =
@@ -511,7 +535,7 @@ class FocusManagerTest {
     }
 
     @Test
-    fun `shortCircuits without traversing when hasPropertyBundles flag is false`() {
+    fun `shortCircuits without traversing when hasFocusableContent flag is false`() {
         val context = HeadlessRemoteContext()
         val (doc, lookups) =
             createGridDocument(context, rows = 1, cols = 2, initialFocusedIndex = 0)
@@ -520,9 +544,9 @@ class FocusManagerTest {
         assertThat(focusManager.hasFocusableComponents()).isTrue()
         assertThat(focusManager.hasFocusedComponent(context)).isTrue()
 
-        // Disabling the property-bundle presence flag must short-circuit all operations without
+        // Disabling the focusable-content presence flag must short-circuit all operations without
         // traversing or mutating focus state.
-        focusManager.setHasPropertyBundles(false)
+        focusManager.setHasFocusableContent(false)
         assertThat(focusManager.hasFocusableComponents()).isFalse()
         assertThat(focusManager.hasFocusedComponent(context)).isFalse()
         assertThat(focusManager.getFocusedBounds(context, FloatArray(4))).isFalse()
@@ -534,6 +558,111 @@ class FocusManagerTest {
         assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isFalse()
         assertThat(focusManager.clearFocus(context)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
+    }
+
+    @Test
+    fun `property bundle without FOCUSED keeps hasFocusableContent false`() {
+        val doc = CoreDocument().useExperimental()
+        val buffer =
+            RemoteComposeBuffer().useExperimental().apply {
+                addRootStart()
+                addBoxStart(1, -1, 0, 0)
+                addPropertyBundleModifierOperation(
+                    /* bundleId = */ 1,
+                    /* parentBundleId = */ 0,
+                    /* propertyIds = */ intArrayOf(PropertyKeys.PROPERTY_PRESSED),
+                    /* values = */ intArrayOf(0),
+                )
+                addContentStart()
+                addContainerEnd()
+                addContainerEnd()
+                addContainerEnd()
+            }
+
+        doc.initFromBuffer(buffer)
+        val context = HeadlessRemoteContext()
+        doc.initializeContext(context)
+
+        assertThat(doc.getComponent(1)!!.propertyBundle).isNotNull()
+        assertThat(doc.focusManager.hasFocusableContent()).isFalse()
+        assertThat(doc.focusManager.hasFocusableComponents()).isFalse()
+        assertThat(doc.focusManager.moveFocus(context)).isFalse()
+    }
+
+    @Test
+    fun `overwritten FOCUSED property bundle keeps hasFocusableContent false`() {
+        val doc = CoreDocument().useExperimental()
+        val buffer =
+            RemoteComposeBuffer().useExperimental().apply {
+                addRootStart()
+                addBoxStart(1, -1, 0, 0)
+                addPropertyBundleModifierOperation(
+                    /* bundleId = */ 1,
+                    /* parentBundleId = */ 0,
+                    /* propertyIds = */ intArrayOf(PropertyKeys.FOCUSED),
+                    /* values = */ intArrayOf(FocusManager.FOCUSED_FALSE),
+                )
+                addPropertyBundleModifierOperation(
+                    /* bundleId = */ 2,
+                    /* parentBundleId = */ 0,
+                    /* propertyIds = */ intArrayOf(PropertyKeys.PROPERTY_PRESSED),
+                    /* values = */ intArrayOf(0),
+                )
+                addContentStart()
+                addContainerEnd()
+                addContainerEnd()
+                addContainerEnd()
+            }
+
+        doc.initFromBuffer(buffer)
+        val context = HeadlessRemoteContext()
+        doc.initializeContext(context)
+
+        assertThat(doc.getComponent(1)!!.propertyBundle).isNotNull()
+        assertThat(doc.focusManager.hasFocusableContent()).isFalse()
+        assertThat(doc.focusManager.hasFocusableComponents()).isFalse()
+        assertThat(doc.focusManager.moveFocus(context)).isFalse()
+    }
+
+    @Test
+    fun `property bundle with FOCUSED enables hasFocusableContent`() {
+        val doc = CoreDocument().useExperimental()
+        val buffer =
+            RemoteComposeBuffer().useExperimental().apply {
+                addRootStart()
+                addColumnStart(1, -1, 0, 0, 0f)
+                addContentStart()
+                addBoxStart(2, -1, 0, 0)
+                addPropertyBundleModifierOperation(
+                    /* bundleId = */ 1,
+                    /* parentBundleId = */ 0,
+                    /* propertyIds = */ intArrayOf(PropertyKeys.PROPERTY_PRESSED),
+                    /* values = */ intArrayOf(0),
+                )
+                addContentStart()
+                addContainerEnd()
+                addContainerEnd()
+                addBoxStart(3, -1, 0, 0)
+                addPropertyBundleModifierOperation(
+                    /* bundleId = */ 2,
+                    /* parentBundleId = */ 0,
+                    /* propertyIds = */ intArrayOf(PropertyKeys.FOCUSED),
+                    /* values = */ intArrayOf(FocusManager.FOCUSED_FALSE),
+                )
+                addContentStart()
+                addContainerEnd()
+                addContainerEnd()
+                addContainerEnd()
+                addContainerEnd()
+                addContainerEnd()
+            }
+
+        doc.initFromBuffer(buffer)
+
+        assertThat(doc.getComponent(2)!!.propertyBundle).isNotNull()
+        assertThat(doc.getComponent(3)!!.propertyBundle).isNotNull()
+        assertThat(doc.focusManager.hasFocusableContent()).isTrue()
+        assertThat(doc.focusManager.hasFocusableComponents()).isTrue()
     }
 
     @Test

@@ -21,6 +21,7 @@ import androidx.kruth.assertWithMessage
 import androidx.room3.compiler.codegen.XTypeName
 import androidx.room3.compiler.processing.XConstructorElement
 import androidx.room3.compiler.processing.XExecutableElement
+import androidx.room3.compiler.processing.XFieldElement
 import androidx.room3.compiler.processing.XMethodElement
 import androidx.room3.compiler.processing.XMethodType
 import androidx.room3.compiler.processing.XType
@@ -56,12 +57,15 @@ class KspTypeNamesGoldenTest {
     @Test
     fun kaptSignatureTest() {
         var kaptSignatures = listOf<MethodSignature>()
+        var kaptFields = listOf<FieldSignature>()
         runKaptTest(sources = sources, classpath = classpath) { invocation ->
             kaptSignatures = collectSignatures(invocation, subjects)
+            kaptFields = collectFieldSignatures(invocation, subjects)
         }
 
         // make sure we grabbed some values to ensure test is working
         assertThat(kaptSignatures).isNotEmpty()
+        assertThat(kaptFields).isNotEmpty()
         subjects.forEach { subject ->
             assertWithMessage("there are no methods from $subject")
                 .that(kaptSignatures.any { it.name.startsWith(subject) })
@@ -70,28 +74,85 @@ class KspTypeNamesGoldenTest {
 
         // make sure none of the signatures contain duplicate names
         assertThat(kaptSignatures.map { it.name }).containsNoDuplicates()
+        assertThat(kaptFields.map { it.name }).containsNoDuplicates()
     }
 
     @Test
     fun ksp2SignatureTest() {
         var kaptSignatures = listOf<MethodSignature>()
+        var kaptFields = listOf<FieldSignature>()
         runKaptTest(sources = sources, classpath = classpath) { invocation ->
             kaptSignatures = collectSignatures(invocation, subjects)
+            kaptFields = collectFieldSignatures(invocation, subjects)
         }
 
         var ksp2Signatures = listOf<MethodSignature>()
+        var ksp2Fields = listOf<FieldSignature>()
         runKspTest(sources = sources, classpath = classpath) { invocation ->
             ksp2Signatures = collectSignatures(invocation, subjects)
+            ksp2Fields = collectFieldSignatures(invocation, subjects)
         }
 
         // make sure none of the signatures contain duplicate names
         assertThat(ksp2Signatures.map { it.name }).containsNoDuplicates()
+        assertThat(ksp2Fields.map { it.name }).containsNoDuplicates()
 
         // Check that the KSP2 signatures match KAPT
         assertKspSignaturesMatchKapt(
             kaptSignatures = kaptSignatures.associateBy { it.name },
             kspSignatures = ksp2Signatures.associateBy { it.name },
         )
+        assertKspFieldsMatchKapt(
+            kaptFields = kaptFields.associateBy { it.name },
+            kspFields = ksp2Fields.associateBy { it.name },
+        )
+    }
+
+    private fun assertKspFieldsMatchKapt(
+        kaptFields: Map<String, FieldSignature>,
+        kspFields: Map<String, FieldSignature>,
+    ) {
+        val kaptKeys = kaptFields.keys
+        val kspKeys = kspFields.keys
+
+        val missingInKsp = (kaptKeys - kspKeys).sorted()
+        val extraInKsp = (kspKeys - kaptKeys).sorted()
+        val mismatched =
+            kspKeys
+                .intersect(kaptKeys)
+                .filter { name -> kspFields[name] != kaptFields[name] }
+                .sorted()
+
+        if (missingInKsp.isEmpty() && extraInKsp.isEmpty() && mismatched.isEmpty()) {
+            return
+        }
+
+        val errorMessage = buildString {
+            appendLine("Found incorrect KSP field signatures:")
+
+            if (missingInKsp.isNotEmpty()) {
+                appendLine("\n[Missing in KSP - ${missingInKsp.size} items]")
+                missingInKsp.forEach { appendLine("  $it") }
+            }
+
+            if (extraInKsp.isNotEmpty()) {
+                appendLine("\n[Extra in KSP - ${extraInKsp.size} items]")
+                extraInKsp.forEach { appendLine("  $it") }
+            }
+
+            if (mismatched.isNotEmpty()) {
+                appendLine("\n[Mismatched Details - ${mismatched.size} items]")
+                mismatched.forEach { name ->
+                    val kapt = kaptFields[name]!!
+                    val ksp = kspFields[name]!!
+                    appendLine("  $name:")
+                    appendLine("    KAPT: ${kapt.type}")
+                    appendLine("    KSP:  ${ksp.type}")
+                }
+            }
+        }
+
+        assertWithMessage(errorMessage).fail()
     }
 
     private fun assertKspSignaturesMatchKapt(
@@ -178,6 +239,15 @@ class KspTypeNamesGoldenTest {
                     )
                 }
             }
+            visitFields(invocation, subjects) { field, owner ->
+                val fieldType = field.asMemberOf(owner)
+                assertXTypeNameRecursive(
+                    type = fieldType,
+                    typeName = fieldType.asTypeName(),
+                    context =
+                        "${owner.typeElement?.qualifiedName}.${field.name}: ${fieldType.asTypeName()}",
+                )
+            }
         }
     }
 
@@ -263,6 +333,34 @@ class KspTypeNamesGoldenTest {
         }
     }
 
+    private data class FieldSignature(val name: String, val type: TypeName) {
+        companion object {
+            operator fun invoke(field: XFieldElement, owner: XType): FieldSignature =
+                FieldSignature(
+                    name = "${owner.typeElement!!.qualifiedName}.${field.name}",
+                    type = field.asMemberOf(owner).typeName,
+                )
+        }
+    }
+
+    private fun collectFieldSignatures(
+        invocation: XTestInvocation,
+        subjects: List<String>,
+    ): List<FieldSignature> = buildList {
+        visitFields(invocation, subjects) { field, owner -> add(FieldSignature(field, owner)) }
+    }
+
+    private fun visitFields(
+        invocation: XTestInvocation,
+        subjects: List<String>,
+        visitor: (XFieldElement, XType) -> Unit,
+    ) {
+        subjects.forEach {
+            val subject = invocation.processingEnv.requireTypeElement(it)
+            subject.getDeclaredFields().forEach { field -> visitor(field, subject.type) }
+        }
+    }
+
     private fun collectSignatures(
         invocation: XTestInvocation,
         subjects: List<String>,
@@ -317,13 +415,22 @@ class KspTypeNamesGoldenTest {
                 class MyGeneric<T>
                 class MyGenericIn<in T>
                 class MyGenericOut<out T>
+                @JvmSuppressWildcards class SuppressedDeclOut<out T>
                 class MyGeneric2Parameters<in T1, out T2>
                 class MyGenericMultipleParameters<T1: MyGeneric<*>, T2: MyGeneric<T1>>
                 interface MyInterface
                 typealias MyInterfaceAlias = MyInterface
                 typealias MyGenericAlias = MyGenericIn<MyGenericOut<MyGenericOut<MyType>>>
                 typealias MyGenericOutAlias<T> = MyGenericOut<T>
+                typealias MyGenericParamAlias<T> = MyGeneric<T>
+                typealias MyGenericOutAliasChained<U> = MyGenericOutAlias<U>
                 typealias MyGenericOutAliasWithJSW<T> = MyGenericOut<@JSW T>
+                typealias MyOutProjectionAlias<T> = MyGeneric<out T>
+                typealias SuspendSupplier<T> = suspend () -> T
+                typealias SuspendConsumer<T> = suspend (T) -> Unit
+                typealias SuppressedList = @JvmSuppressWildcards List<Number>
+                typealias SuppressedListGeneric<T> = @JvmSuppressWildcards List<T>
+                typealias WildcardList<T> = List<@JvmWildcard T>
                 typealias MyGeneric2ParametersAlias<T1, T2> = MyGeneric2Parameters<MyGenericOut<T1>, MyGeneric<MyGenericOut<T2>>>
                 typealias MyGeneric1ParameterAlias<T> = MyGeneric2Parameters<MyGenericOut<T>, MyGeneric<MyGenericOut<T>>>
                 typealias MyLambdaAlias1 = (List<MyGenericIn<MyGenericOut<MyGenericOut<MyType>>>>) -> List<MyGenericIn<MyGenericOut<MyGenericOut<MyType>>>>
@@ -366,12 +473,17 @@ class KspTypeNamesGoldenTest {
                 createVarianceSubject(
                     pkg = pkg,
                     className = "VarianceSubject",
-                    suppressWildcards = false,
+                    suppressWildcards = null,
                 ),
                 createVarianceSubject(
                     pkg,
                     className = "VarianceSubjectSuppressed",
                     suppressWildcards = true,
+                ),
+                createVarianceSubject(
+                    pkg,
+                    className = "VarianceSubjectNotSuppressed",
+                    suppressWildcards = false,
                 ),
                 createOverrideSubjects(pkg),
                 createSelfReferencingType(pkg),
@@ -553,6 +665,46 @@ class KspTypeNamesGoldenTest {
                         fun method62(
                             param: MyGenericOut<suspend (MyGenericOut<suspend () -> Unit>) -> MyGenericOut<suspend () -> Unit>>
                         ): MyGenericOut<suspend (MyGenericOut<suspend () -> Unit>) -> MyGenericOut<suspend () -> Unit>> = TODO()
+                        fun method63(
+                            param: MyGenericOutAlias<*>
+                        ): MyGenericOutAlias<*> = TODO()
+                        fun method64(
+                            param: MyGenericOutAliasChained<*>
+                        ): MyGenericOutAliasChained<*> = TODO()
+                        fun method65(
+                            param: MyGenericParamAlias<out MyInterface>
+                        ): MyGenericParamAlias<out MyInterface> = TODO()
+                        fun method66(
+                            param: MyGenericParamAlias<*>
+                        ): MyGenericParamAlias<*> = TODO()
+                        fun method67(
+                            param: List<@JvmWildcard SuppressedList>
+                        ): List<@JvmWildcard SuppressedList> = TODO()
+                        fun method68(
+                            param: WildcardList<@JvmSuppressWildcards Number>
+                        ): WildcardList<@JvmSuppressWildcards Number> = TODO()
+                        fun method69(
+                            param: SuppressedListGeneric<@JvmSuppressWildcards(false) List<Number>>
+                        ): SuppressedListGeneric<@JvmSuppressWildcards(false) List<Number>> = TODO()
+                        @JvmSuppressWildcards(false)
+                        fun method70(
+                            param: SuppressedList
+                        ): SuppressedList = TODO()
+                        fun method71(
+                            param: SuspendSupplier<out Number>
+                        ): SuspendSupplier<out Number> = TODO()
+                        fun method72(
+                            param: SuspendSupplier<*>
+                        ): SuspendSupplier<*> = TODO()
+                        fun method73(
+                            param: SuspendConsumer<*>
+                        ): SuspendConsumer<*> = TODO()
+                        fun method74(
+                            param: MyOutProjectionAlias<Number>
+                        ): MyOutProjectionAlias<Number> = TODO()
+                        fun method75(
+                            param: MyOutProjectionAlias<*>
+                        ): MyOutProjectionAlias<*> = TODO()
                     }
                 """
                     .trimIndent(),
@@ -610,13 +762,13 @@ class KspTypeNamesGoldenTest {
     private fun createVarianceSubject(
         pkg: String,
         className: String,
-        suppressWildcards: Boolean,
+        suppressWildcards: Boolean?,
     ): TestInput {
         val annotation =
-            if (suppressWildcards) {
-                "@JvmSuppressWildcards"
-            } else {
-                ""
+            when (suppressWildcards) {
+                true -> "@JvmSuppressWildcards"
+                false -> "@JvmSuppressWildcards(false)"
+                null -> ""
             }
         return TestInput(
             Source.kotlin(
@@ -692,6 +844,61 @@ class KspTypeNamesGoldenTest {
                     fun explicitJvmSuppressWildcard_OnType2(
                         list: @JvmSuppressWildcards List<Number>
                     ): @JvmSuppressWildcards List<Number> { TODO() }
+                    @JvmSuppressWildcards(false)
+                    fun explicitJvmSuppressWildcardFalse_OnMethod(
+                        list: List<Number>,
+                        listFinal: List<String>,
+                    ): List<Number> { TODO() }
+                    fun explicitJvmSuppressWildcardFalse_OnType(
+                        list: List<@JvmSuppressWildcards(false) Number>,
+                        listFinal: List<@JvmSuppressWildcards(false) String>,
+                    ): List<@JvmSuppressWildcards(false) Number> { TODO() }
+                    fun explicitJvmSuppressWildcardFalse_OnOuterType(
+                        list: @JvmSuppressWildcards(false) List<Number>,
+                        listAlias: @JSW(false) List<Number>,
+                    ): @JvmSuppressWildcards(false) List<Number> { TODO() }
+                    fun nestedJvmSuppressWildcardsToggle(
+                        param: @JvmSuppressWildcards List<@JvmSuppressWildcards(false) List<@JvmSuppressWildcards Number>>
+                    ): @JvmSuppressWildcards List<@JvmSuppressWildcards(false) List<@JvmSuppressWildcards Number>> { TODO() }
+                    fun nestedJvmWildcardFallback(
+                        param: List<@JvmWildcard MyGenericOut<MyInterface>>,
+                        suppressed: @JvmSuppressWildcards List<@JvmWildcard MyGenericOut<MyInterface>>,
+                    ): List<@JvmWildcard MyGenericOut<MyInterface>> { TODO() }
+                    fun contravariantJvmWildcardReturn(): MyGenericIn<@JvmWildcard MyGenericOut<MyInterface>> { TODO() }
+                    fun combinedWildcardAnnotations(
+                        suppressFirst: List<@JvmSuppressWildcards @JvmWildcard Number>,
+                        wildcardFirst: List<@JvmWildcard @JvmSuppressWildcards Number>,
+                        suppressFalseFirst: List<@JvmSuppressWildcards(false) @JvmWildcard String>,
+                        wildcardFirstSuppressFalse: List<@JvmWildcard @JvmSuppressWildcards(false) String>,
+                    ): List<@JvmSuppressWildcards @JvmWildcard Number> { TODO() }
+                    fun contravariantAny(
+                        inAny: MyGenericIn<Any>,
+                        inNullableAny: MyGenericIn<Any?>,
+                        outInAny: MyGenericOut<MyGenericIn<Any>>,
+                        outInMyType: MyGenericOut<MyGenericIn<MyType>>,
+                        inAnyWildcard: MyGenericIn<@JvmWildcard Any>,
+                        inAnySuppressFalse: MyGenericIn<@JvmSuppressWildcards(false) Any>,
+                    ): MyGenericOut<MyGenericIn<Any>> { TODO() }
+                    suspend fun suspendReturnAny(): Any { TODO() }
+                    suspend fun suspendReturnNullableAny(): Any? { TODO() }
+                    fun suppressedDeclOut(
+                        param: SuppressedDeclOut<Number>
+                    ): SuppressedDeclOut<Number> { TODO() }
+                    @JvmSuppressWildcards(false)
+                    val valPropSuppressFalse: List<Number> = TODO()
+                    @JvmSuppressWildcards(false)
+                    var varPropSuppressFalse: List<Number> = TODO()
+                    @JvmSuppressWildcards(false)
+                    var varPropSuppressFalseFinal: List<String> = TODO()
+                    fun explicitOutOnVariant_WithR(list: List<out R>): List<out R> = TODO()
+                    fun explicitOutOnVariant_WithR_Suppressed(
+                        list: @JvmSuppressWildcards List<out R>,
+                        listTypeAnn: List<out @JvmSuppressWildcards R>,
+                    ): @JvmSuppressWildcards List<out R> = TODO()
+                    fun explicitInOnVariant_WithR(
+                        param: MyGenericIn<in R>,
+                        suppressed: @JvmSuppressWildcards MyGenericIn<in R>,
+                    ): MyGenericIn<in R> = TODO()
                     fun suspendList(list: List<*>): List<*> { TODO() }
                     fun suspendListTypeArg(list: List<R>): List<R> { TODO() }
                     fun suspendListTypeArgNumber(list: List<Number>): List<Number> { TODO() }
@@ -795,6 +1002,7 @@ class KspTypeNamesGoldenTest {
                     fun mapTypeAlias10(param: MyGeneric<MyMapAliasWithJSW<MyInterface>>): MyGeneric<MyMapAliasWithJSW<MyInterface>> = TODO()
                     fun mapTypeAlias11(param: MyGeneric<MyMapAliasWithJSW<MyGeneric<R>>>): MyGeneric<MyMapAliasWithJSW<MyGeneric<R>>> = TODO()
                     fun mapTypeAlias12(param: MyGeneric<MyMapAliasWithJSW<MyGeneric<MyInterface>>>): MyGeneric<MyMapAliasWithJSW<MyGeneric<MyInterface>>> = TODO()
+                    fun genericOutAliasWithJSW(param: MyGenericOutAliasWithJSW<R>): MyGenericOutAliasWithJSW<R> = TODO()
                 }
                 """
                     .trimIndent(),
@@ -936,6 +1144,7 @@ class KspTypeNamesGoldenTest {
             """
             interface GenericBaseInterface<T>  {
                 fun receiveT(t:T): Unit
+                fun receiveSuppressedT(t: @JvmSuppressWildcards T): Unit
                 suspend fun suspendReceiveT(t:T): Unit
                 fun receiveTList(t:List<T>): Unit
                 suspend fun suspendReceiveTList(t:List<T>): Unit
@@ -970,6 +1179,10 @@ class KspTypeNamesGoldenTest {
                     base,
                     buildInterface("SubInterfaceWithGenericR<R>", "List<R>"),
                     buildInterface("SubInterfaceWithGenericOpen", "List<Number>"),
+                    buildInterface(
+                        "SubInterfaceWithGenericOpenSuppressed",
+                        "@JvmSuppressWildcards List<Number>",
+                    ),
                     buildInterface("SubInterfaceWithGenericEnum", "List<MyEnum>"),
                     buildInterface("SubInterfaceWithGenericFinal", "List<String>"),
                     buildInterface("SubInterfaceWithGenericPrimitive", "List<Int>"),
@@ -983,6 +1196,7 @@ class KspTypeNamesGoldenTest {
                 "GenericBaseInterface",
                 "SubInterfaceWithGenericR",
                 "SubInterfaceWithGenericOpen",
+                "SubInterfaceWithGenericOpenSuppressed",
                 "SubInterfaceWithGenericEnum",
                 "SubInterfaceWithGenericFinal",
                 "SubInterfaceWithGenericPrimitive",

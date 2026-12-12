@@ -50,6 +50,8 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     private boolean mPriorityOrderFloatCompare = false;
     private int mPriorityOrderOrientation = -1;
     private int mPriorityOrderChildCount = -1;
+    private @Nullable ArrayList<Operation> mVariableOperations = null;
+    private int mVariableOperationsListSize = -1;
 
     /**
      * Precomputes and caches the priority-ordered children list for a collapsible container. Since
@@ -118,7 +120,7 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     public static final int ENFORCE_CONSTRAINTS = 4;
     public static final int COMPOSITIONAL_MEASURE = 5;
 
-    public static final int DEFAULT_MEASURE_TYPE = ENFORCE_CONSTRAINTS;
+    public static final int DEFAULT_MEASURE_TYPE = COMPOSITIONAL_MEASURE;
 
     /** Returns true if the given measure version uses the compositional layout engine. */
     public static boolean isCompositionalMeasure(int measureVersion) {
@@ -292,18 +294,65 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
     /** Updates component variables and applies operations based on measured dimensions. */
     public void updateComponentValues(
             @NonNull PaintContext context, float measuredWidth, float measuredHeight) {
+        boolean hasValues = hasComponentValues();
+        boolean hasDynamic = hasDynamicComputes();
+        if (!hasValues && !hasDynamic) {
+            return;
+        }
         RemoteContext remoteContext = context.getContext();
         Component prev = remoteContext.mLastComponent;
         remoteContext.mLastComponent = this;
-        updateComponentValues(remoteContext, measuredWidth, measuredHeight);
-        for (int i = 0; i < mList.size(); i++) {
-            Operation operation = mList.get(i);
-            if (operation.isDirty() && operation instanceof VariableSupport) {
+        if (hasValues) {
+            updateComponentValues(remoteContext, measuredWidth, measuredHeight);
+        }
+        if (hasDynamic) {
+            applyDirtyVariableOperations(remoteContext);
+        }
+        remoteContext.mLastComponent = prev;
+    }
+
+    /** Re-evaluates dirty {@link VariableSupport} operations in this layout's operation list. */
+    public void flushDirtyVariableOperations(@NonNull RemoteContext remoteContext) {
+        if (!hasDynamicComputes()) {
+            return;
+        }
+        Component prev = remoteContext.mLastComponent;
+        remoteContext.mLastComponent = this;
+        applyDirtyVariableOperations(remoteContext);
+        remoteContext.mLastComponent = prev;
+    }
+
+    private void applyDirtyVariableOperations(@NonNull RemoteContext remoteContext) {
+        ArrayList<Operation> operations = variableOperations();
+        for (int i = 0; i < operations.size(); i++) {
+            Operation operation = operations.get(i);
+            if (operation.isDirty()) {
                 ((VariableSupport) operation).updateVariables(remoteContext);
                 operation.apply(remoteContext);
             }
         }
-        remoteContext.mLastComponent = prev;
+    }
+
+    /**
+     * Returns the {@link VariableSupport} operations of {@link #mList}, in list order, so that the
+     * per-measure dirty flush only visits operations that can be dirty (typically a few
+     * expressions) instead of the whole operation list (modifiers, data, children). Built lazily
+     * and rebuilt if the operation list changes size.
+     */
+    private @NonNull ArrayList<Operation> variableOperations() {
+        ArrayList<Operation> operations = mVariableOperations;
+        if (operations == null || mVariableOperationsListSize != mList.size()) {
+            operations = new ArrayList<>();
+            for (int i = 0; i < mList.size(); i++) {
+                Operation operation = mList.get(i);
+                if (operation instanceof VariableSupport) {
+                    operations.add(operation);
+                }
+            }
+            mVariableOperations = operations;
+            mVariableOperationsListSize = mList.size();
+        }
+        return operations;
     }
 
     /**
@@ -459,6 +508,9 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
         float incomingViewportHeight = remoteContext != null ? remoteContext.mViewportHeight : 0f;
 
         policy.measure(this, context, minWidth, maxWidth, minHeight, maxHeight, measure);
+        if (isCompositionalMeasure(context)) {
+            this.mNeedsMeasure = false;
+        }
 
         m.setCachedConstraints(minWidth, maxWidth, minHeight, maxHeight);
         recordLastMeasureConstraints(minWidth, maxWidth, minHeight, maxHeight);
@@ -514,7 +566,9 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
             // mLayout*, causing hidden FitBox/Collapsible branches to animate out of (0, 0).
             mComponentModifiers.layout(context, this, getWidth(), getHeight());
             flushDirtyComponentDataSubtree(context);
-            this.mNeedsMeasure = false;
+            if (Visibility.isGone(getMeasureVisibility(context))) {
+                this.mNeedsMeasure = false;
+            }
             return;
         }
 
@@ -529,7 +583,9 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
         for (int i = 0; i < mChildrenComponents.size(); i++) {
             mChildrenComponents.get(i).layout(context, measure);
         }
-        this.mNeedsMeasure = false;
+        if (!compositional) {
+            this.mNeedsMeasure = false;
+        }
     }
 
     /** Only layout self, not children */
@@ -538,6 +594,8 @@ public abstract class LayoutManager extends LayoutComponent implements Measurabl
         ComponentMeasure self = measure.get(this);
 
         mComponentModifiers.layout(context, this, self.getW(), self.getH());
-        this.mNeedsMeasure = false;
+        if (!LayoutManager.isCompositionalMeasure(context)) {
+            this.mNeedsMeasure = false;
+        }
     }
 }
