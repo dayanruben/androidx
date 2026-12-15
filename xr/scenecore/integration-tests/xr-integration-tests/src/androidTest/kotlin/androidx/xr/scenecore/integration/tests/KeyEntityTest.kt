@@ -41,7 +41,7 @@ import androidx.xr.testutils.SnapshotXrSpace
 import androidx.xr.testutils.XrDeviceTest
 import androidx.xr.testutils.createXrSessionRule
 import androidx.xr.testutils.waitForSettledSpatialTask
-import androidx.xr.testutils.waitForSpatialScene
+import androidx.xr.testutils.waitForSpatialTask
 import androidx.xr.testutils.waitUntil
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
@@ -55,7 +55,6 @@ import java.util.function.Consumer
 import kotlin.time.Duration.Companion.seconds
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
@@ -63,9 +62,7 @@ import org.junit.runner.RunWith
 @XrDeviceTest
 class KeyEntityTest {
 
-    @get:Rule(order = 0) val sessionRule = createXrSessionRule()
-
-    @get:Rule(order = 1) val timeout: Timeout = Timeout.seconds(60)
+    @get:Rule val sessionRule = createXrSessionRule()
 
     @Test
     fun activityPanelKeyEntity_preservesContinuityAcrossHomeAndFullSpace() {
@@ -104,33 +101,26 @@ class KeyEntityTest {
             sessionRule.session.scene.keyEntity = activityPanel
 
             val settledFsm =
-                checkNotNull(
-                    waitForSpatialScene(
-                        description = "Main panel and key ActivityPanel separated in CPM",
-                        timeout = SCENE_TIMEOUT,
-                        select = { scene ->
-                            val task = scene.findTaskByActivity(sessionRule.activity)
-                            val mainNode =
-                                task?.let { resolveTaskWindowNode(it) }
-                                    ?: return@waitForSpatialScene null
-                            val embeddedNode =
-                                task.findNode {
-                                    it.isVisible &&
-                                        it.worldExtents != null &&
-                                        it.name.contains(ACTIVITY_KEY_PANEL_NAME)
-                                } ?: return@waitForSpatialScene null
-                            if (
-                                (embeddedNode.position - mainNode.position).length >=
-                                    MIN_SEPARATION_METERS
-                            ) {
-                                Pair(mainNode, embeddedNode)
-                            } else {
-                                null
-                            }
-                        },
-                        until = { it != null },
-                    )
-                )
+                waitForSpatialTask(
+                    description = "Main panel and key ActivityPanel separated in CPM",
+                    activity = sessionRule.activity,
+                    timeout = SCENE_TIMEOUT,
+                ) { task ->
+                    val mainNode =
+                        task.mainWindowLeash?.takeIf { it.isRendered }
+                            ?: return@waitForSpatialTask null
+                    val embeddedNode =
+                        task.findNode {
+                            it.isRendered && it.name.contains(ACTIVITY_KEY_PANEL_NAME)
+                        } ?: return@waitForSpatialTask null
+                    if (
+                        (embeddedNode.position - mainNode.position).length >= MIN_SEPARATION_METERS
+                    ) {
+                        Pair(mainNode, embeddedNode)
+                    } else {
+                        null
+                    }
+                }
             val mainWorldPos = settledFsm.first.position
             val embeddedWorldPos = settledFsm.second.position
 
@@ -393,35 +383,27 @@ class KeyEntityTest {
         container.setPose(RIGHT_PANEL_POSE)
 
         val shiftedPair =
-            checkNotNull(
-                waitForSpatialScene(
-                    description = "Parent Entity move propagates to child keyEntity CPM node",
-                    timeout = SCENE_TIMEOUT,
-                    select = { currentScene ->
-                        val task = currentScene.findTaskByActivity(sessionRule.activity)
-                        val mainNode =
-                            task?.let { resolveTaskWindowNode(it) }
-                                ?: return@waitForSpatialScene null
-                        val childNode =
-                            task.embeddedWindowLeashes.firstOrNull {
-                                it.isVisible &&
-                                    it.worldExtents != null &&
-                                    it.name.contains(CHILD_KEY_PANEL_NAME)
-                            } ?: return@waitForSpatialScene null
-                        val movedDelta = (childNode.position - initialPair.second.position).length
-                        if (
-                            movedDelta >= MIN_CONTINUITY_SHIFT_METERS &&
-                                (childNode.position - mainNode.position).length >=
-                                    MIN_SEPARATION_METERS
-                        ) {
-                            Pair(mainNode, childNode)
-                        } else {
-                            null
-                        }
-                    },
-                    until = { it != null },
-                )
-            )
+            waitForSpatialTask(
+                description = "Parent Entity move propagates to child keyEntity CPM node",
+                activity = sessionRule.activity,
+                timeout = SCENE_TIMEOUT,
+            ) { task ->
+                val mainNode =
+                    task.mainWindowLeash?.takeIf { it.isRendered } ?: return@waitForSpatialTask null
+                val childNode =
+                    task.embeddedWindowLeashes.firstOrNull {
+                        it.isRendered && it.name.contains(CHILD_KEY_PANEL_NAME)
+                    } ?: return@waitForSpatialTask null
+                val movedDelta = (childNode.position - initialPair.second.position).length
+                if (
+                    movedDelta >= MIN_CONTINUITY_SHIFT_METERS &&
+                        (childNode.position - mainNode.position).length >= MIN_SEPARATION_METERS
+                ) {
+                    Pair(mainNode, childNode)
+                } else {
+                    null
+                }
+            }
         val mainWorldPos = shiftedPair.first.position
         val childWorldPos = shiftedPair.second.position
 
@@ -476,34 +458,27 @@ class KeyEntityTest {
         oldPanel.parent = null
 
         val fallbackPair =
-            checkNotNull(
-                waitForSpatialScene(
-                    description = "Old keyEntity removed and fallback keyEntity settled in CPM",
-                    timeout = SCENE_TIMEOUT,
-                    select = { currentScene ->
-                        val task = currentScene.findTaskByActivity(sessionRule.activity)
-                        val mainNode =
-                            task?.let { resolveTaskWindowNode(it) }
-                                ?: return@waitForSpatialScene null
-                        val oldStillPresent =
-                            task.embeddedWindowLeashes.any {
-                                it.isVisible && it.name.contains(OLD_KEY_PANEL_NAME)
-                            }
-                        val fallbackNode =
-                            task.embeddedWindowLeashes.firstOrNull {
-                                it.isVisible &&
-                                    it.worldExtents != null &&
-                                    it.name.contains(FALLBACK_KEY_PANEL_NAME)
-                            }
-                        if (!oldStillPresent && fallbackNode != null) {
-                            Pair(mainNode, fallbackNode)
-                        } else {
-                            null
-                        }
-                    },
-                    until = { it != null },
-                )
-            )
+            waitForSpatialTask(
+                description = "Old keyEntity removed and fallback keyEntity settled in CPM",
+                activity = sessionRule.activity,
+                timeout = SCENE_TIMEOUT,
+            ) { task ->
+                val mainNode =
+                    task.mainWindowLeash?.takeIf { it.isRendered } ?: return@waitForSpatialTask null
+                val oldStillPresent =
+                    task.embeddedWindowLeashes.any {
+                        it.isVisible && it.name.contains(OLD_KEY_PANEL_NAME)
+                    }
+                val fallbackNode =
+                    task.embeddedWindowLeashes.firstOrNull {
+                        it.isRendered && it.name.contains(FALLBACK_KEY_PANEL_NAME)
+                    }
+                if (!oldStillPresent && fallbackNode != null) {
+                    Pair(mainNode, fallbackNode)
+                } else {
+                    null
+                }
+            }
         val mainWorldPos = fallbackPair.first.position
         val fallbackWorldPos = fallbackPair.second.position
 
@@ -579,27 +554,20 @@ class KeyEntityTest {
     private fun waitForNamedEmbeddedAndMainPanel(
         hostActivity: Activity,
         embeddedName: String,
-    ): Pair<SnapshotXrSpace, SnapshotXrSpace> {
-        return checkNotNull(
-            waitForSpatialScene(
-                description = "Main panel and $embeddedName settled in CPM",
-                timeout = SCENE_TIMEOUT,
-                select = { scene ->
-                    val task =
-                        scene.findTaskByActivity(hostActivity) ?: return@waitForSpatialScene null
-                    val mainNode = resolveTaskWindowNode(task) ?: return@waitForSpatialScene null
-                    val embeddedNode =
-                        task.embeddedWindowLeashes.firstOrNull {
-                            it.isVisible &&
-                                it.worldExtents != null &&
-                                it.name.contains(embeddedName)
-                        } ?: return@waitForSpatialScene null
-                    Pair(mainNode, embeddedNode)
-                },
-                until = { it != null },
-            )
-        )
-    }
+    ): Pair<SnapshotXrSpace, SnapshotXrSpace> =
+        waitForSpatialTask(
+            description = "Main panel and $embeddedName settled in CPM",
+            activity = hostActivity,
+            timeout = SCENE_TIMEOUT,
+        ) { task ->
+            val mainNode =
+                task.mainWindowLeash?.takeIf { it.isRendered } ?: return@waitForSpatialTask null
+            val embeddedNode =
+                task.embeddedWindowLeashes.firstOrNull {
+                    it.isRendered && it.name.contains(embeddedName)
+                } ?: return@waitForSpatialTask null
+            Pair(mainNode, embeddedNode)
+        }
 
     private companion object {
         const val ACTIVITY_LAUNCH_TIMEOUT_MS = 5_000L

@@ -67,6 +67,9 @@ internal class TestRemoteDocumentWriter(val delegate: RemoteComposeWriter) :
     override val writerCallback: Any?
         get() = delegate.writerCallback
 
+    override val densityBehavior: Int
+        get() = delegate.densityBehavior
+
     override fun allocateId(): Int = delegate.nextId()
 
     override fun allocateFloatId(): RemoteFloatId =
@@ -406,10 +409,7 @@ internal fun testCreationState(
             }
         ),
 ): RemoteComposeCreationState =
-    RemoteComposeCreationState().apply {
-        this.document = document
-        this.remoteDensity = remoteDensity
-    }
+    RemoteComposeCreationState(remoteDensity).apply { this.document = document }
 
 class TestRemoteContext : RemoteContext() {
     private class VarName(val name: String, val id: Int, val type: Int)

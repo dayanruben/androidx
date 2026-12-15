@@ -1147,7 +1147,6 @@ public class WebViewFeature {
      * This feature covers {@link Page#getCanonicalUrl(Executor, Consumer)} and
      * {@link Page#getCanonicalUrl(Consumer)}.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     public static final String PAGE_GET_CANONICAL_URL = "PAGE_GET_CANONICAL_URL";
 
     /**
@@ -1156,7 +1155,6 @@ public class WebViewFeature {
      * {@link WebViewCompat#serializeState(WebView, int, boolean)} and
      * {@link WebViewCompat#restoreState(WebView, byte[])}.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     public static final String SERIALIZE_STATE = "SERIALIZE_STATE";
 
     /**

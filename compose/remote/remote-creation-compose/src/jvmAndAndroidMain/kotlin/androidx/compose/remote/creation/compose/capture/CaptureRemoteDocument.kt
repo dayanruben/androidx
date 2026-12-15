@@ -220,10 +220,9 @@ private fun captureRemoteDocumentImpl(
     val rootNode = RemoteRootNode()
     val applier = RemoteComposeApplier(rootNode)
     val creationState =
-        RemoteComposeCreationState(
-            creationDisplayInfo = creationDisplayInfo,
+        RemoteComposeCaptureState(
             profile = profile,
-            writerCallback = writerCallback,
+            writer = profile.create(creationDisplayInfo.toCreationDisplayInfo(), writerCallback),
             remoteDensity = remoteDensity,
             layoutDirection = layoutDirection,
         )
@@ -254,6 +253,7 @@ private fun captureRemoteDocumentImpl(
                 CompositionLocalProvider(
                     LocalRemoteComposeCreationState provides creationState,
                     LocalRemoteDensity provides remoteDensity,
+                    LocalFallbackDensity provides RemoteDensity.from(creationDisplayInfo),
                     LocalRemoteLayoutDirection provides layoutDirection,
                     content = content,
                 )
@@ -278,7 +278,7 @@ private fun captureRemoteDocumentImpl(
             }
 
             tracer.trace(lazyLabel = { "$traceName:rootNodeRender" }) {
-                rootNode.render(creationState, remoteCanvas)
+                rootNode.record(creationState, remoteCanvas)
                 remoteCanvas.flush()
             }
 

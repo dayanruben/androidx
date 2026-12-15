@@ -64,8 +64,9 @@ import androidx.xr.testutils.XrDeviceTest
 import androidx.xr.testutils.createXrSessionRule
 import androidx.xr.testutils.performSpatialInteraction
 import androidx.xr.testutils.resetSpatialInteraction
-import androidx.xr.testutils.waitForSpatialScene
+import androidx.xr.testutils.waitForSpatialTask
 import androidx.xr.testutils.waitUntil
+import androidx.xr.testutils.waitUntilSpatialTask
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import java.nio.file.Paths
@@ -83,6 +84,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
@@ -101,19 +103,21 @@ import org.junit.runner.RunWith
 @XrDeviceTest
 class InteractableComponentTest {
 
-    @get:Rule(order = 0) val sessionRule = createXrSessionRule()
+    private val sessionRule = createXrSessionRule(timeoutRule = null)
 
     // Ensure embedded activities are finished outside the Timeout rule window before sessionRule
     // destroys the host activity (b/584286729).
-    @get:Rule(order = 1)
-    val embeddedActivityCleanupRule =
-        object : ExternalResource() {
-            override fun after() {
-                sessionRule.finishActivitiesOtherThan()
-            }
-        }
-
-    @get:Rule(order = 2) val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule
+    val ruleChain: RuleChain =
+        RuleChain.outerRule(sessionRule)
+            .around(
+                object : ExternalResource() {
+                    override fun after() {
+                        sessionRule.finishActivitiesOtherThan()
+                    }
+                }
+            )
+            .around(Timeout.seconds(30))
 
     @Before
     fun setUp() {
@@ -657,15 +661,14 @@ class InteractableComponentTest {
         fgPanel.setEnabled(false)
         assertThat(fgPanel.isEnabled(includeParents = true)).isFalse()
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-        waitForSpatialScene(
+        waitUntilSpatialTask(
             description = "panel node '$ENABLE_TOGGLE_PANEL_NAME' hidden in CPM",
-            select = { scene ->
-                scene.findTaskByActivity(sessionRule.activity)?.findNode {
-                    it.name == ENABLE_TOGGLE_PANEL_NAME && it.isEmbeddedWindowLeash && it.isVisible
-                }
-            },
-            until = { it == null },
-        )
+            activity = sessionRule.activity,
+        ) { task ->
+            task.findNode {
+                it.name == ENABLE_TOGGLE_PANEL_NAME && it.isEmbeddedWindowLeash && it.isVisible
+            } == null
+        }
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
 
         foregroundListener.clear()
@@ -1155,17 +1158,14 @@ class InteractableComponentTest {
         selectNode: (SnapshotXrSpace) -> SnapshotXrSpace?,
     ): SnapshotXrSpace {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-        return checkNotNull(
-            waitForSpatialScene(
-                description = "an interactable $description",
-                timeout = POLL_TIMEOUT,
-                pollInterval = POLL_INTERVAL,
-                select = { scene ->
-                    scene.findTaskByActivity(sessionRule.activity)?.let(selectNode)
-                },
-                until = { it != null && it.worldExtents != null },
-            )
-        )
+        return waitForSpatialTask(
+            description = "an interactable $description",
+            activity = sessionRule.activity,
+            timeout = POLL_TIMEOUT,
+            pollInterval = POLL_INTERVAL,
+        ) { task ->
+            selectNode(task)?.takeIf { it.worldExtents != null }
+        }
     }
 
     /**
@@ -1185,21 +1185,17 @@ class InteractableComponentTest {
      * Polls CPM until a subspace node starting with [subspacePrefix] (`gltf_entity_subspace_*`) is
      * visible and returns its parent entity node.
      */
-    private fun waitVisibleSubspaceEntityNode(subspacePrefix: String): SnapshotXrSpace {
-        return checkNotNull(
-            waitForSpatialScene(
-                description = "subspace parent node for '$subspacePrefix' visible in CPM",
-                select = { scene ->
-                    val subspace =
-                        scene.findTaskByActivity(sessionRule.activity)?.subspaceNodes?.firstOrNull {
-                            it.name.startsWith(subspacePrefix) && it.isVisible
-                        }
-                    subspace?.parent?.takeIf { it.isVisible }
-                },
-                until = { it != null },
-            )
-        )
-    }
+    private fun waitVisibleSubspaceEntityNode(subspacePrefix: String): SnapshotXrSpace =
+        waitForSpatialTask(
+            description = "subspace parent node for '$subspacePrefix' visible in CPM",
+            activity = sessionRule.activity,
+        ) { task ->
+            val subspace =
+                task.subspaceNodes.firstOrNull {
+                    it.name.startsWith(subspacePrefix) && it.isVisible
+                }
+            subspace?.parent?.takeIf { it.isVisible }
+        }
 
     /**
      * Aims the pointer ray at [node], presses, drags across its center from [DRAG_START_OFFSET] to

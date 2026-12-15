@@ -23,7 +23,6 @@ import java.io.File
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 
@@ -329,10 +328,6 @@ class AppFunctionsIncrementalAnnotationProcessingTest {
             .contains("extraParam")
     }
 
-    @Ignore(
-        "b/575390454: Generated '\$' factory names (\$MyInputFactory, \$Outer\$NestedInputFactory) " +
-            "break Kotlin IC (KT-80412). Fix by removing '\$' from generated top-level class names."
-    )
     @Test
     fun deleteSerializableAndNestedSerializable_removesGeneratedOutputs() {
         setupProject()
@@ -491,10 +486,6 @@ class AppFunctionsIncrementalAnnotationProcessingTest {
         expect.that(registries.single().readText()).doesNotContain("NestedInput")
     }
 
-    @Ignore(
-        "b/575390454: Generated '\$SchemaAppFunctionInventory_Impl' breaks Kotlin IC (KT-80412) " +
-            "when a schema is deleted. Fix by removing '\$' from generated top-level class names."
-    )
     @Test
     fun deleteUpstreamSchema_removesDeletedSchemaAndPreservesRemainingSchema() {
         // :schema defines two schemas; :app aggregates schema metadata and includes a

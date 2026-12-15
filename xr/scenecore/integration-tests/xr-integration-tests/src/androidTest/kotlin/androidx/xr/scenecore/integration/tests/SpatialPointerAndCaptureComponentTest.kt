@@ -34,7 +34,7 @@ import androidx.xr.testutils.XrDeviceTest
 import androidx.xr.testutils.createXrSessionRule
 import androidx.xr.testutils.performSpatialInteraction
 import androidx.xr.testutils.resetSpatialInteraction
-import androidx.xr.testutils.waitForSpatialScene
+import androidx.xr.testutils.waitForSpatialTask
 import androidx.xr.testutils.waitUntil
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
@@ -48,7 +48,6 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
 /**
@@ -60,9 +59,7 @@ import org.junit.runner.RunWith
 @XrDeviceTest
 class SpatialPointerAndCaptureComponentTest {
 
-    @get:Rule(order = 0) val sessionRule = createXrSessionRule()
-
-    @get:Rule(order = 1) val timeout: Timeout = Timeout.seconds(60)
+    @get:Rule val sessionRule = createXrSessionRule()
 
     @Before
     fun setUp() {
@@ -179,21 +176,15 @@ class SpatialPointerAndCaptureComponentTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
 
         val (mainPanelNode, activitySpaceNode) =
-            checkNotNull(
-                waitForSpatialScene(
-                    description = "visible main panel and activity space root SpatialNodes",
-                    select = { scene ->
-                        val task = scene.findTaskByActivity(sessionRule.activity)
-                        val panel =
-                            (task?.findNodeByName(MAIN_PANEL_NODE_NAME) ?: task?.taskWindowLeash)
-                                ?.takeIf { it.isVisible && it.worldExtents != null }
-                        val spaceRoot = task?.findNodeByName(ACTIVITY_SPACE_NODE_NAME)
-                        if (panel != null && spaceRoot != null) panel to spaceRoot else null
-                    },
-                    until = { it != null },
-                )
-            ) {
-                "Expected visible main panel and activity space root SpatialNodes"
+            waitForSpatialTask(
+                description = "visible main panel and activity space root SpatialNodes",
+                activity = sessionRule.activity,
+            ) { task ->
+                val panel =
+                    task.mainWindowLeash?.takeIf { it.isRendered } ?: return@waitForSpatialTask null
+                val spaceRoot =
+                    task.findNodeByName(ACTIVITY_SPACE_NODE_NAME) ?: return@waitForSpatialTask null
+                panel to spaceRoot
             }
 
         val observedStates = CopyOnWriteArrayList<PointerCaptureComponent.PointerCaptureState>()

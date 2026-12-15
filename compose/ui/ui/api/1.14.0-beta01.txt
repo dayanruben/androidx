@@ -81,6 +81,7 @@ package androidx.compose.ui {
     property public boolean isNestedScrollInteropViewHolderFixEnabled;
     property public boolean isOutOfFrameSchedulerForTextInputEventsEnabled;
     property public boolean isPointerInteropFilterNodeEnabled;
+    property public boolean isPureKotlinSemanticsRegionEnabled;
     property public boolean isScrollAccessibilityFocusEventEnabled;
     property public boolean isSkipRedundantRestartInputOnInitialFocusEnabled;
     field public static final androidx.compose.ui.AndroidComposeUiFlags INSTANCE;
@@ -93,6 +94,7 @@ package androidx.compose.ui {
     field public static boolean isNestedScrollInteropViewHolderFixEnabled;
     field public static boolean isOutOfFrameSchedulerForTextInputEventsEnabled;
     field public static boolean isPointerInteropFilterNodeEnabled;
+    field public static boolean isPureKotlinSemanticsRegionEnabled;
     field public static boolean isScrollAccessibilityFocusEventEnabled;
     field public static boolean isSkipRedundantRestartInputOnInitialFocusEnabled;
   }
@@ -4697,6 +4699,9 @@ package androidx.compose.ui.platform {
 
   public abstract class InspectorValueInfo implements androidx.compose.ui.platform.InspectableValue {
     ctor public InspectorValueInfo(kotlin.jvm.functions.Function1<? super androidx.compose.ui.platform.InspectorInfo,kotlin.Unit> info);
+    method @InaccessibleFromKotlin public kotlin.sequences.Sequence<androidx.compose.ui.platform.ValueElement> getInspectableElements();
+    method @InaccessibleFromKotlin public String? getNameFallback();
+    method @InaccessibleFromKotlin public Object? getValueOverride();
     property public kotlin.sequences.Sequence<androidx.compose.ui.platform.ValueElement> inspectableElements;
     property public String? nameFallback;
     property public Object? valueOverride;

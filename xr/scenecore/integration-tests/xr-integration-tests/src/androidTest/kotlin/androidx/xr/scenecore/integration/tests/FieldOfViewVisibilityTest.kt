@@ -58,7 +58,6 @@ import org.junit.Before
 import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
 /**
@@ -83,9 +82,7 @@ import org.junit.runner.RunWith
 @XrDeviceTest
 class FieldOfViewVisibilityTest {
 
-    @get:Rule(order = 0) val sessionRule = createXrSessionRule()
-
-    @get:Rule(order = 1) val timeout: Timeout = Timeout.seconds(60)
+    @get:Rule val sessionRule = createXrSessionRule()
 
     private val recorder = SpatialVisibilityRecorder()
     private lateinit var anchors: FovAnchors
@@ -427,11 +424,11 @@ class FieldOfViewVisibilityTest {
         waitForSpatialScene(
             description = "$ENVIRONMENT_GEOMETRY_NODE_NAME to be attached and visible",
             timeout = ENVIRONMENT_GEOMETRY_TIMEOUT,
-            select = { scene ->
-                findEnvironmentGeometryNodes(scene).filter { it.id !in previousGeometryNodeIds }
-            },
-            until = { nodes -> nodes.any { it.isVisible } },
-        )
+        ) { scene ->
+            findEnvironmentGeometryNodes(scene).firstOrNull {
+                it.id !in previousGeometryNodeIds && it.isVisible
+            }
+        }
     }
 
     private companion object {

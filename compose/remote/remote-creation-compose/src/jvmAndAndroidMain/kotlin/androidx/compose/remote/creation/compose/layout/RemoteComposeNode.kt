@@ -21,6 +21,7 @@ import androidx.compose.remote.creation.compose.capture.LocalRemoteLayoutDirecti
 import androidx.compose.remote.creation.compose.capture.RemoteComponentTokenProvider
 import androidx.compose.remote.creation.compose.capture.RemoteComposeCreationState
 import androidx.compose.remote.creation.compose.capture.RemoteDensity
+import androidx.compose.remote.creation.compose.modifier.ComponentTokenScope
 import androidx.compose.remote.creation.compose.modifier.DrawWithContentModifier
 import androidx.compose.remote.creation.compose.modifier.PaddingModifier
 import androidx.compose.remote.creation.compose.modifier.RemoteModifier
@@ -28,13 +29,11 @@ import androidx.compose.remote.creation.compose.modifier.resolveBottom
 import androidx.compose.remote.creation.compose.modifier.resolveLeft
 import androidx.compose.remote.creation.compose.modifier.resolveRight
 import androidx.compose.remote.creation.compose.modifier.resolveTop
-import androidx.compose.remote.creation.compose.state.InternalRemoteStateScope
 import androidx.compose.remote.creation.compose.state.RemoteFloat
 import androidx.compose.remote.creation.compose.state.RemoteStateScope
 import androidx.compose.remote.creation.compose.state.rf
 import androidx.compose.remote.creation.compose.util.fastForEach
 import androidx.compose.remote.creation.compose.util.fastForEachReversed
-import androidx.compose.remote.creation.modifiers.RecordingModifier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ComposeNode
 import androidx.compose.runtime.CompositionLocalProvider
@@ -59,21 +58,6 @@ internal abstract class RemoteComposeNode : RemoteComponentTokenProvider {
             null
         }
 
-    internal fun attachComponentTokenFlush(
-        creationState: RemoteComposeCreationState,
-        recordingModifier: RecordingModifier,
-    ): RecordingModifier {
-        if (!supportsComponentToken || (modifier === RemoteModifier && componentToken == null)) {
-            return recordingModifier
-        }
-        return recordingModifier.then {
-            componentToken?.let { token ->
-                creationState.beginComponentContent(token)
-                creationState.endComponentContent(token)
-            }
-        }
-    }
-
     fun overriddenScope(scope: RemoteStateScope): RemoteStateScope {
         return OverriddenScope(
             parentScope = scope,
@@ -83,7 +67,7 @@ internal abstract class RemoteComposeNode : RemoteComponentTokenProvider {
         )
     }
 
-    abstract fun render(creationState: RemoteComposeCreationState, remoteCanvas: RemoteCanvas)
+    abstract fun record(creationState: RemoteComposeCreationState, remoteCanvas: RemoteCanvas)
 
     private class DrawWithContentEntry(
         val modifier: DrawWithContentModifier,
@@ -95,7 +79,7 @@ internal abstract class RemoteComposeNode : RemoteComponentTokenProvider {
         val stepPaddingTop: RemoteFloat?,
     )
 
-    fun renderChildren(
+    fun recordChildren(
         creationState: RemoteComposeCreationState,
         remoteCanvas: RemoteCanvas,
         reversed: Boolean = false,
@@ -106,14 +90,14 @@ internal abstract class RemoteComposeNode : RemoteComponentTokenProvider {
         }
         componentToken?.let { creationState.beginComponentContent(it) }
         try {
-            renderChildrenContent(creationState, remoteCanvas, reversed)
+            recordChildrenContent(creationState, remoteCanvas, reversed)
         } finally {
             componentToken?.let { creationState.endComponentContent(it) }
             creationState.currentRenderingNode = previousNode
         }
     }
 
-    private fun renderChildrenContent(
+    private fun recordChildrenContent(
         creationState: RemoteComposeCreationState,
         remoteCanvas: RemoteCanvas,
         reversed: Boolean,
@@ -267,9 +251,9 @@ internal abstract class RemoteComposeNode : RemoteComponentTokenProvider {
         componentToken?.let { creationState.disableDirectComponentEmission(it) }
 
         if (!reversed) {
-            children.fastForEach { it.render(creationState, remoteCanvas) }
+            children.fastForEach { it.record(creationState, remoteCanvas) }
         } else {
-            children.fastForEachReversed { it.render(creationState, remoteCanvas) }
+            children.fastForEachReversed { it.record(creationState, remoteCanvas) }
         }
     }
 }
@@ -278,8 +262,8 @@ internal class RemoteRootNode : RemoteComposeNode() {
     override val supportsComponentToken: Boolean
         get() = false
 
-    override fun render(creationState: RemoteComposeCreationState, remoteCanvas: RemoteCanvas) {
-        creationState.document.root { renderChildren(creationState, remoteCanvas) }
+    override fun record(creationState: RemoteComposeCreationState, remoteCanvas: RemoteCanvas) {
+        creationState.document.root { recordChildren(creationState, remoteCanvas) }
     }
 }
 
@@ -359,6 +343,9 @@ internal class OverriddenScope(
     override val density: RemoteDensity,
     override val layoutDirection: RemoteLayoutDirection,
     val node: RemoteComposeNode,
-) : InternalRemoteStateScope {
+) : ComponentTokenScope {
+    override val activeComponentToken: RemoteComponentToken?
+        get() = if (node.supportsComponentToken) node.componentToken else null
+
     override fun resolveComponentToken(): RemoteComponentToken? = node.getOrCreateComponentToken()
 }

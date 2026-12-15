@@ -108,7 +108,7 @@ import androidx.wear.compose.material3.internal.WristOrientation
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import androidx.wear.compose.material3.onehandedgesture.DISMISS_INDICATOR_ANIMATION_DURATION_MILLIS
-import androidx.wear.compose.material3.onehandedgesture.DeviceInteractivity
+import androidx.wear.compose.material3.onehandedgesture.DisplayMonitor
 import androidx.wear.compose.material3.onehandedgesture.GestureHintDrawable
 import androidx.wear.compose.material3.onehandedgesture.INDICATOR_ANIMATION_START_DELAY_MILLIS
 import androidx.wear.compose.material3.onehandedgesture.LocalOneHandedGestureEnabled
@@ -137,13 +137,15 @@ import com.google.common.truth.Truth.assertThat
 import com.google.testing.junit.testparameterinjector.TestParameter
 import com.google.testing.junit.testparameterinjector.TestParameterInjector
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import org.hamcrest.Matchers.containsString
 import org.hamcrest.Matchers.startsWith
@@ -1253,13 +1255,13 @@ class OneHandedGestureTest {
     fun ambient_mode_during_delay_skips_indicator() {
         var gestureAvailableCount = 0
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity()
+        val displayMonitor = FakeDisplayMonitor()
 
         rule.mainClock.autoAdvance = false
         rule.setContentWithTheme {
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 val gestureConfig =
                     rememberOneHandedGestureConfiguration(action = OneHandedGestureAction.Primary)
@@ -1275,7 +1277,7 @@ class OneHandedGestureTest {
         rule.waitForIdle()
         rule.mainClock.advanceTimeBy(OneHandedGestureDefaults.ShowIndicatorDelayMillis / 2)
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(false) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(false) }
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
 
         rule.runOnIdle {
@@ -1283,7 +1285,7 @@ class OneHandedGestureTest {
             assertEquals(0, sdkGestureInputManager.shouldShowIndicatorCount)
         }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(true) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(true) }
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
 
         rule.runOnIdle {
@@ -1302,13 +1304,13 @@ class OneHandedGestureTest {
         var primaryGestureAvailableCount = 0
         var dismissGestureAvailableCount = 0
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity()
+        val displayMonitor = FakeDisplayMonitor()
 
         rule.mainClock.autoAdvance = false
         rule.setContentWithTheme {
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 val primaryGestureConfig =
                     rememberOneHandedGestureConfiguration(action = OneHandedGestureAction.Primary)
@@ -1338,12 +1340,12 @@ class OneHandedGestureTest {
         rule.mainClock.advanceTimeBy(500L)
 
         // Enter ambient mode while the first (primary) delay elapses at 1000ms...
-        rule.runOnUiThread { deviceInteractivity.setInteractive(false) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(false) }
         rule.mainClock.advanceTimeBy(1000L)
         rule.runOnIdle { assertEquals(0, primaryGestureAvailableCount) }
 
         // ...and exit it before the second (dismiss) delay elapses at 2000ms.
-        rule.runOnUiThread { deviceInteractivity.setInteractive(true) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(true) }
         rule.mainClock.advanceTimeBy(600L)
 
         rule.runOnIdle {
@@ -1360,7 +1362,7 @@ class OneHandedGestureTest {
     fun ambient_mode_mid_animation_cancels_click_indicator() {
         var gestureAvailableCount = 0
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity()
+        val displayMonitor = FakeDisplayMonitor()
         val indicatorState = OneHandedGestureClickIndicatorState()
 
         rule.mainClock.autoAdvance = false
@@ -1368,7 +1370,7 @@ class OneHandedGestureTest {
             val coroutineScope = rememberCoroutineScope()
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 val gestureConfig =
                     rememberOneHandedGestureConfiguration(action = OneHandedGestureAction.Primary)
@@ -1392,15 +1394,19 @@ class OneHandedGestureTest {
                 INDICATOR_ANIMATION_START_DELAY_MILLIS +
                 100
         )
-        rule.runOnIdle { assertEquals(true, indicatorState.active) }
+        rule.runOnIdle {
+            assertEquals(true, indicatorState.active)
+            assertTrue(displayMonitor.hasListeners)
+        }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(false) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(false) }
 
         rule.runOnIdle {
             assertEquals(false, indicatorState.active)
             assertEquals(1f, indicatorState.contentAlpha.value)
             assertEquals(0f, indicatorState.scaleAnimatable.value)
             assertEquals(0, sdkGestureInputManager.notifyIndicatorShownCount)
+            assertFalse(displayMonitor.hasListeners)
         }
 
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
@@ -1411,7 +1417,7 @@ class OneHandedGestureTest {
             assertEquals(1, gestureAvailableCount)
         }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(true) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(true) }
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
 
         rule.runOnIdle {
@@ -1428,7 +1434,7 @@ class OneHandedGestureTest {
     fun ambient_mode_mid_animation_cancels_scroll_indicator() {
         var gestureAvailableCount = 0
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity()
+        val displayMonitor = FakeDisplayMonitor()
         lateinit var scrollIndicatorState: OneHandedGestureScrollIndicatorState
 
         rule.mainClock.autoAdvance = false
@@ -1436,7 +1442,7 @@ class OneHandedGestureTest {
             val coroutineScope = rememberCoroutineScope()
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 val gestureConfig =
                     rememberOneHandedGestureConfiguration(
@@ -1473,9 +1479,12 @@ class OneHandedGestureTest {
                 INDICATOR_ANIMATION_START_DELAY_MILLIS +
                 100
         )
-        rule.runOnIdle { assertEquals(true, scrollIndicatorState.active) }
+        rule.runOnIdle {
+            assertEquals(true, scrollIndicatorState.active)
+            assertTrue(displayMonitor.hasListeners)
+        }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(false) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(false) }
 
         rule.runOnIdle {
             assertEquals(false, scrollIndicatorState.active)
@@ -1483,6 +1492,7 @@ class OneHandedGestureTest {
             assertEquals(0f, scrollIndicatorState.colorProgress.value)
             assertEquals(0f, scrollIndicatorState.jiggleFractionAnimatable.value)
             assertEquals(0, sdkGestureInputManager.notifyIndicatorShownCount)
+            assertFalse(displayMonitor.hasListeners)
         }
 
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
@@ -1493,7 +1503,7 @@ class OneHandedGestureTest {
             assertEquals(1, gestureAvailableCount)
         }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(true) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(true) }
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
 
         rule.runOnIdle {
@@ -1510,7 +1520,7 @@ class OneHandedGestureTest {
     fun ambient_mode_mid_animation_cancels_page_indicator() {
         var gestureAvailableCount = 0
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity()
+        val displayMonitor = FakeDisplayMonitor()
         val pageIndicatorState = OneHandedGesturePageIndicatorState()
 
         rule.mainClock.autoAdvance = false
@@ -1518,7 +1528,7 @@ class OneHandedGestureTest {
             val coroutineScope = rememberCoroutineScope()
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 val gestureConfig =
                     rememberOneHandedGestureConfiguration(action = OneHandedGestureAction.Primary)
@@ -1557,14 +1567,18 @@ class OneHandedGestureTest {
                 INDICATOR_ANIMATION_START_DELAY_MILLIS +
                 100
         )
-        rule.runOnIdle { assertEquals(true, pageIndicatorState.active) }
+        rule.runOnIdle {
+            assertEquals(true, pageIndicatorState.active)
+            assertTrue(displayMonitor.hasListeners)
+        }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(false) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(false) }
 
         rule.runOnIdle {
             assertEquals(false, pageIndicatorState.active)
             assertEquals(0f, pageIndicatorState.scaleAnimatable.value)
             assertEquals(0, sdkGestureInputManager.notifyIndicatorShownCount)
+            assertFalse(displayMonitor.hasListeners)
         }
 
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
@@ -1575,7 +1589,7 @@ class OneHandedGestureTest {
             assertEquals(1, gestureAvailableCount)
         }
 
-        rule.runOnUiThread { deviceInteractivity.setInteractive(true) }
+        rule.runOnUiThread { displayMonitor.setDisplayOn(true) }
         rule.mainClock.advanceTimeBy(GESTURE_AVAILABLE_DELAY)
 
         rule.runOnIdle {
@@ -1591,7 +1605,7 @@ class OneHandedGestureTest {
     @Test
     fun show_indicator_in_ambient_mode_does_nothing() {
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity(initiallyInteractive = false)
+        val displayMonitor = FakeDisplayMonitor(initiallyOn = false)
         val indicatorState = OneHandedGestureClickIndicatorState()
         lateinit var coroutineScope: CoroutineScope
 
@@ -1600,7 +1614,7 @@ class OneHandedGestureTest {
             coroutineScope = rememberCoroutineScope()
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 val gestureConfig =
                     rememberOneHandedGestureConfiguration(action = OneHandedGestureAction.Primary)
@@ -1624,24 +1638,25 @@ class OneHandedGestureTest {
             assertEquals(1f, indicatorState.contentAlpha.value)
             assertEquals(0f, indicatorState.scaleAnimatable.value)
             assertEquals(0, sdkGestureInputManager.notifyIndicatorShownCount)
+            assertFalse(displayMonitor.hasListeners)
         }
     }
 
     /**
      * Verifies that an indicator that finishes while the device is in ambient mode is not reported
-     * as shown, e.g. if it finishes before the screen-off broadcast cancels it.
+     * as shown, e.g. if it finishes before the display listener cancels it.
      */
     @Test
     fun notify_indicator_shown_in_ambient_mode_is_not_reported() {
         val sdkGestureInputManager = SdkGestureInputManagerMock()
-        val deviceInteractivity = FakeDeviceInteractivity(initiallyInteractive = false)
+        val displayMonitor = FakeDisplayMonitor(initiallyOn = false)
         lateinit var gestureManager: OneHandedGestureManager
         lateinit var gestureConfig: OneHandedGestureConfiguration
 
         rule.setContentWithTheme {
             MockSdkGestureInputManager(
                 sdkGestureInputManager,
-                deviceInteractivity = deviceInteractivity,
+                displayMonitor = displayMonitor,
             ) {
                 gestureManager = LocalOneHandedGestureManager.current
                 gestureConfig =
@@ -1652,6 +1667,128 @@ class OneHandedGestureTest {
         rule.runOnIdle { gestureManager.notifyIndicatorShown(gestureConfig) }
 
         rule.runOnIdle { assertEquals(0, sdkGestureInputManager.notifyIndicatorShownCount) }
+    }
+
+    /**
+     * Verifies that if the display turns off while registering the display listener, runIndicator
+     * does not run the animation block and unregisters its listener.
+     */
+    @Test
+    fun run_indicator_cancels_and_unregisters_when_display_turns_off_during_registration() {
+        var blockRan = false
+        var unregistered = false
+        var displayOn = true
+        val displayMonitor =
+            object : DisplayMonitor {
+                override val isDisplayOn: Boolean
+                    get() = displayOn
+
+                override fun registerDisplayOffHandler(handler: () -> Unit): () -> Unit {
+                    displayOn = false
+                    return { unregistered = true }
+                }
+            }
+        val sdkGestureInputManager = SdkGestureInputManagerMock()
+        lateinit var gestureManager: OneHandedGestureManager
+        lateinit var coroutineScope: CoroutineScope
+
+        rule.setContentWithTheme {
+            coroutineScope = rememberCoroutineScope()
+            MockSdkGestureInputManager(
+                sdkGestureInputManager,
+                displayMonitor = displayMonitor,
+            ) {
+                gestureManager = LocalOneHandedGestureManager.current
+            }
+        }
+
+        var returned = false
+        rule.runOnIdle {
+            coroutineScope.launch {
+                gestureManager.runIndicator { blockRan = true }
+                returned = true
+            }
+        }
+
+        rule.runOnIdle {
+            assertTrue(returned)
+            assertFalse(blockRan)
+            assertTrue(unregistered)
+        }
+    }
+
+    /**
+     * Verifies that runIndicator registers a display listener while the animation runs and
+     * unregisters it once the animation completes normally.
+     */
+    @Test
+    fun run_indicator_unregisters_listener_after_completion() {
+        val displayMonitor = FakeDisplayMonitor()
+        val sdkGestureInputManager = SdkGestureInputManagerMock()
+        lateinit var gestureManager: OneHandedGestureManager
+        lateinit var coroutineScope: CoroutineScope
+
+        rule.setContentWithTheme {
+            coroutineScope = rememberCoroutineScope()
+            MockSdkGestureInputManager(
+                sdkGestureInputManager,
+                displayMonitor = displayMonitor,
+            ) {
+                gestureManager = LocalOneHandedGestureManager.current
+            }
+        }
+
+        var hadListenersDuringBlock = false
+        var completed = false
+        rule.runOnIdle {
+            coroutineScope.launch {
+                gestureManager.runIndicator {
+                    hadListenersDuringBlock = displayMonitor.hasListeners
+                }
+                completed = true
+            }
+        }
+
+        rule.runOnIdle {
+            assertTrue(completed)
+            assertTrue(hadListenersDuringBlock)
+            assertFalse(displayMonitor.hasListeners)
+        }
+    }
+
+    /**
+     * Verifies that if the coroutine running an indicator is cancelled externally, runIndicator
+     * unregisters its display listener.
+     */
+    @Test
+    fun run_indicator_unregisters_listener_when_cancelled() {
+        val displayMonitor = FakeDisplayMonitor()
+        val sdkGestureInputManager = SdkGestureInputManagerMock()
+        lateinit var gestureManager: OneHandedGestureManager
+        lateinit var coroutineScope: CoroutineScope
+
+        rule.setContentWithTheme {
+            coroutineScope = rememberCoroutineScope()
+            MockSdkGestureInputManager(
+                sdkGestureInputManager,
+                displayMonitor = displayMonitor,
+            ) {
+                gestureManager = LocalOneHandedGestureManager.current
+            }
+        }
+
+        lateinit var indicatorJob: Job
+        rule.runOnIdle {
+            indicatorJob = coroutineScope.launch {
+                gestureManager.runIndicator { awaitCancellation() }
+            }
+        }
+
+        rule.runOnIdle { assertTrue(displayMonitor.hasListeners) }
+
+        rule.runOnIdle { indicatorJob.cancel() }
+
+        rule.runOnIdle { assertFalse(displayMonitor.hasListeners) }
     }
 
     @SuppressLint("UnusedBoxWithConstraintsScope")
@@ -5021,19 +5158,17 @@ class OneHandedGestureTest {
     private fun MockSdkGestureInputManager(
         sdkGestureInputManager: SdkGestureInputManager,
         results: MutableMap<HapticFeedbackType, Int> = mutableMapOf(),
-        deviceInteractivity: DeviceInteractivity = FakeDeviceInteractivity(),
+        displayMonitor: DisplayMonitor = remember { FakeDisplayMonitor() },
         content: @Composable () -> Unit,
     ) {
         val scope: CoroutineScope = rememberCoroutineScope()
         val haptic = hapticFeedback(collectResultsFromHapticFeedback(results))
-        val applicationContext = LocalContext.current.applicationContext
         val gestureManager =
-            remember(scope) {
+            remember(scope, sdkGestureInputManager, displayMonitor) {
                 OneHandedGestureManagerImpl(
-                    applicationContext = applicationContext,
                     scope = scope,
                     gestureInputManager = sdkGestureInputManager,
-                    deviceInteractivity = deviceInteractivity,
+                    displayMonitor = displayMonitor,
                 )
             }
 
@@ -5128,19 +5263,26 @@ class OneHandedGestureTest {
         private val gestureConsumers = mutableMapOf<Int, (Int) -> Unit>()
     }
 
-    /** [DeviceInteractivity] whose interactivity is controlled by the test. */
-    private class FakeDeviceInteractivity(initiallyInteractive: Boolean = true) :
-        DeviceInteractivity {
-        private val interactive = MutableStateFlow(initiallyInteractive)
+    /** [DisplayMonitor] whose display state is controlled by the test. */
+    private class FakeDisplayMonitor(initiallyOn: Boolean = true) : DisplayMonitor {
+        private val listeners = mutableListOf<() -> Unit>()
 
-        override fun isInteractive(context: Context): Boolean = interactive.value
+        val hasListeners: Boolean
+            get() = listeners.isNotEmpty()
 
-        override suspend fun awaitScreenOff(context: Context) {
-            interactive.first { !it }
+        override var isDisplayOn: Boolean = initiallyOn
+            private set
+
+        override fun registerDisplayOffHandler(handler: () -> Unit): () -> Unit {
+            listeners.add(handler)
+            return { listeners.remove(handler) }
         }
 
-        fun setInteractive(isInteractive: Boolean) {
-            interactive.value = isInteractive
+        fun setDisplayOn(isOn: Boolean) {
+            isDisplayOn = isOn
+            if (!isOn) {
+                listeners.toList().forEach { it() }
+            }
         }
     }
 

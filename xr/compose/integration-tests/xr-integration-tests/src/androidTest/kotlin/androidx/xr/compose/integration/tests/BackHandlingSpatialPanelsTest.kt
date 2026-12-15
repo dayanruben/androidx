@@ -25,7 +25,6 @@ import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button as AndroidButton
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -49,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,7 +55,6 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.xr.compose.platform.SpatialConfiguration
 import androidx.xr.compose.spatial.SpatialDialog
 import androidx.xr.compose.spatial.SpatialDialogProperties
 import androidx.xr.compose.spatial.SpatialPopup
@@ -89,8 +86,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 import org.junit.After
-import org.junit.Assume
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,16 +107,7 @@ import org.junit.runner.RunWith
 @XrDeviceTest
 class BackHandlingSpatialPanelsTest {
 
-    @get:Rule val composeTestRule = createAndroidComposeRule<ComponentActivity>()
-
-    @Before
-    fun setUp() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        Assume.assumeTrue(
-            "XR spatial environment is not supported on this device/emulator",
-            SpatialConfiguration.hasXrSpatialFeature(context),
-        )
-    }
+    @get:Rule val composeTestRule = createXrComposeRule()
 
     @After
     fun tearDown() {
@@ -736,41 +722,35 @@ class BackHandlingSpatialPanelsTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
         val packageName = InstrumentationRegistry.getInstrumentation().targetContext.packageName
         val taskId = composeTestRule.activity.taskId
-        return checkNotNull(
-            waitForSpatialScene(
-                description = "$expectedCount visible panel nodes in CPM spatial scene",
-                timeout = 10.seconds,
-                select = { scene ->
-                    val task =
-                        scene.findTaskById(taskId)
-                            ?: scene.tasks
-                                .filter { it.packageName == packageName }
-                                .maxByOrNull { it.taskId }
-                    task?.let(::visiblePanelsForTask)
-                },
-                until = { panels ->
-                    panels != null &&
-                        panels.size == expectedCount &&
-                        (!requireMovable || panels.any { it.isMovable })
-                },
-            )
-        )
+        return waitForSpatialScene(
+            description = "$expectedCount visible panel nodes in CPM spatial scene",
+            timeout = 10.seconds,
+        ) { scene ->
+            val task =
+                scene.findTaskById(taskId)
+                    ?: scene.tasks
+                        .filter { it.packageName == packageName }
+                        .maxByOrNull { it.taskId }
+                    ?: return@waitForSpatialScene null
+            val panels = visiblePanelsForTask(task)
+            panels.takeIf {
+                it.size == expectedCount && (!requireMovable || it.any { node -> node.isMovable })
+            }
+        }
     }
 
     private fun visiblePanelsForTask(task: SnapshotXrSpace): List<SnapshotXrSpace> =
         task.windowLeashes
             .filter {
                 (it.isEmbeddedWindowLeash || it.isActivityWindowLeash) &&
-                    it.isVisible &&
-                    it.effectiveSurfaceBoundsInMeters != null &&
-                    it.worldExtents != null
+                    it.isRendered &&
+                    it.effectiveSurfaceBoundsInMeters != null
             }
             .ifEmpty {
                 task.findNodes {
                     it.name.startsWith("ViewPanel") &&
-                        it.isVisible &&
-                        it.effectiveSurfaceBoundsInMeters != null &&
-                        it.worldExtents != null
+                        it.isRendered &&
+                        it.effectiveSurfaceBoundsInMeters != null
                 }
             }
 

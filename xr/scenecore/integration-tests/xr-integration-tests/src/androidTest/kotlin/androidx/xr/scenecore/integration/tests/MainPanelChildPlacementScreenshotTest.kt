@@ -39,13 +39,12 @@ import androidx.xr.testutils.XrScreenshotTestRule
 import androidx.xr.testutils.assertAgainstGolden
 import androidx.xr.testutils.createXrSessionRule
 import androidx.xr.testutils.waitForSettledSpatialTask
-import androidx.xr.testutils.waitForSpatialScene
+import androidx.xr.testutils.waitForSpatialTask
 import androidx.xr.testutils.waitUntil
 import java.nio.file.Paths
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
 /**
@@ -58,13 +57,18 @@ import org.junit.runner.RunWith
 @XrDeviceTest
 class MainPanelChildPlacementScreenshotTest {
 
-    @get:Rule(order = 0) val fakeHeadTrackingRule = FakeHeadTrackingRule()
+    @get:Rule
+    val sessionRule =
+        createXrSessionRule(
+            fakeHeadTrackingRule = FakeHeadTrackingRule(),
+            screenshotRule = XrScreenshotTestRule(GOLDEN_PATH),
+        )
 
-    @get:Rule(order = 1) val screenshotRule = XrScreenshotTestRule(GOLDEN_PATH)
+    private val fakeHeadTrackingRule: FakeHeadTrackingRule
+        get() = checkNotNull(sessionRule.fakeHeadTrackingRule)
 
-    @get:Rule(order = 2) val sessionRule = createXrSessionRule()
-
-    @get:Rule(order = 3) val timeout: Timeout = Timeout.seconds(60)
+    private val screenshotRule: XrScreenshotTestRule
+        get() = checkNotNull(sessionRule.screenshotRule)
 
     @Before
     fun setUp() {
@@ -152,22 +156,18 @@ class MainPanelChildPlacementScreenshotTest {
         description: String,
         until: (SnapshotXrSpace) -> Boolean = { true },
     ): SnapshotXrSpace =
-        checkNotNull(
-            waitForSpatialScene(
-                description = description,
-                select = { scene ->
-                    scene.findTaskByActivity(sessionRule.activity)?.findNode { node ->
-                        node.isVisible &&
-                            node.children.any {
-                                it.isVisible &&
-                                    it.hasSubspace &&
-                                    it.name.startsWith(GLTF_SUBSPACE_PREFIX)
-                            }
-                    }
-                },
-                until = { it != null && until(it) },
-            )
-        )
+        waitForSpatialTask(description = description, activity = sessionRule.activity) { task ->
+            task
+                .findNode { node ->
+                    node.isVisible &&
+                        node.children.any {
+                            it.isVisible &&
+                                it.hasSubspace &&
+                                it.name.startsWith(GLTF_SUBSPACE_PREFIX)
+                        }
+                }
+                ?.takeIf(until)
+        }
 
     private fun assertMatchesGolden(goldenIdentifier: String) {
         sessionRule

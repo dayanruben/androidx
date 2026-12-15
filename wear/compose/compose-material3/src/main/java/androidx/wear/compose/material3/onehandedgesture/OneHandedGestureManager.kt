@@ -17,15 +17,16 @@
 package androidx.wear.compose.material3.onehandedgesture
 
 import android.annotation.SuppressLint
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.res.Resources
-import android.os.PowerManager
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.DrawableRes
+import androidx.annotation.VisibleForTesting
 import androidx.collection.MutableIntObjectMap
 import androidx.collection.intListOf
 import androidx.collection.mutableIntObjectMapOf
@@ -52,7 +53,6 @@ import com.google.wear.input.GestureEvent
 import com.google.wear.input.GestureInputManager
 import java.util.function.Consumer
 import kotlin.collections.mutableMapOf
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -70,7 +70,9 @@ internal val LocalOneHandedGestureManager: ProvidableCompositionLocal<OneHandedG
     compositionLocalWithComputedDefaultOf {
         if (cachedGestureManager == null) {
             cachedGestureManager =
-                OneHandedGestureManagerImpl(LocalContext.currentValue.applicationContext)
+                OneHandedGestureManagerImpl(
+                    displayMonitor = DisplayMonitorImpl(LocalContext.currentValue)
+                )
         }
         cachedGestureManager!!
     }
@@ -193,8 +195,8 @@ internal interface OneHandedGestureManager {
     /**
      * Runs the gesture indicator animation [block].
      *
-     * The [block] is not run if the device is not interactive (e.g. in ambient mode or with the
-     * screen off), and it is cancelled if the screen turns off while it is running, as the user
+     * The [block] is not run if the display is not on (e.g. in ambient mode or with the screen
+     * off), and it is cancelled if the display leaves the on state while it is running, as the user
      * can't see the indicator. In both cases this function returns normally.
      *
      * @param block The indicator animation.
@@ -230,10 +232,9 @@ internal interface OneHandedGestureManager {
 }
 
 internal class OneHandedGestureManagerImpl(
-    private val applicationContext: Context,
+    private val displayMonitor: DisplayMonitor,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main),
     val gestureInputManager: SdkGestureInputManager = SdkGestureInputManagerImpl(),
-    private val deviceInteractivity: DeviceInteractivity = PowerManagerDeviceInteractivity,
 ) : OneHandedGestureManager {
 
     /** Map of registered gestures per View */
@@ -266,7 +267,7 @@ internal class OneHandedGestureManagerImpl(
                         isOverlayProvider = { config ->
                             indicatorRegistry[config]?.indicator?.isFloating ?: false
                         },
-                        deviceInteractivity,
+                        isDisplayOn = { displayMonitor.isDisplayOn },
                     )
                 },
             )
@@ -350,9 +351,11 @@ internal class OneHandedGestureManagerImpl(
     }
 
     override fun notifyIndicatorShown(gestureConfiguration: OneHandedGestureConfiguration) {
-        // An indicator that finished while the device was not interactive (e.g. in ambient mode)
-        // was not seen by the user, so it must not count towards the indicator display limits.
-        if (!isInteractive()) return
+        // An indicator that finished while the display was not on (e.g. in ambient mode) was not
+        // seen by the user, so it must not count towards the indicator display limits.
+        if (!displayMonitor.isDisplayOn) {
+            return
+        }
 
         gestureInputManager.notifyIndicatorShown(
             gestureConfiguration.gestureId,
@@ -361,22 +364,27 @@ internal class OneHandedGestureManagerImpl(
     }
 
     override suspend fun runIndicator(block: suspend CoroutineScope.() -> Unit) {
-        // Don't show the indicator when in ambient mode.
-        if (!isInteractive()) return
+        // Don't show the indicator when the display is not on (e.g. in ambient mode).
+        if (!displayMonitor.isDisplayOn) {
+            return
+        }
 
         coroutineScope {
             ensureActive()
-            val indicatorJob = launch(block = block)
-            // Start undispatched, so that the screen-off receiver is registered (and the device
-            // re-checked) before the indicator animation starts.
-            val screenOffJob =
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    awaitScreenOff()
-                    // Cancel the hint animation when ACTION_SCREEN_OFF broadcast is received.
+            val indicatorJob = launch(start = CoroutineStart.LAZY, block = block)
+            val unregister = displayMonitor.registerDisplayOffHandler { indicatorJob.cancel() }
+            try {
+                // Re-check after registering in case the display turned off before the listener
+                // was registered.
+                if (!displayMonitor.isDisplayOn) {
                     indicatorJob.cancel()
+                    return@coroutineScope
                 }
-            indicatorJob.join()
-            screenOffJob.cancel()
+                indicatorJob.start()
+                indicatorJob.join()
+            } finally {
+                unregister()
+            }
         }
     }
 
@@ -412,13 +420,6 @@ internal class OneHandedGestureManagerImpl(
             }
         return GestureHint(sdkGesture, hintDrawable)
     }
-
-    private fun isInteractive(): Boolean = deviceInteractivity.isInteractive(applicationContext)
-
-    /** Suspends until the screen turns off or device enters ambient mode. */
-    private suspend fun awaitScreenOff() {
-        deviceInteractivity.awaitScreenOff(applicationContext)
-    }
 }
 
 internal class GestureRegistry(
@@ -426,7 +427,7 @@ internal class GestureRegistry(
     private val scope: CoroutineScope,
     private val gestureInputManager: SdkGestureInputManager,
     private val isOverlayProvider: (OneHandedGestureConfiguration) -> Boolean,
-    private val deviceInteractivity: DeviceInteractivity,
+    private val isDisplayOn: () -> Boolean,
 ) {
     val numberOfRegisteredGestures: Int
         get() = registeredGestures.size
@@ -563,7 +564,9 @@ internal class GestureRegistry(
 
                 // Don't query or show the indicator while the user can't see it (e.g. in ambient
                 // mode), so that it isn't counted as shown.
-                if (!deviceInteractivity.isInteractive(view.context)) return@fastForEach
+                if (!isDisplayOn()) {
+                    return@fastForEach
+                }
 
                 val gestureConfig = gesture.gestureConfiguration
                 // Check whether to show the indicator, based on whether it is an
@@ -953,54 +956,96 @@ internal class SdkGestureInputManagerImpl : SdkGestureInputManager {
 }
 
 /**
- * Provides the device interactivity status.
+ * Monitors whether the display is currently on.
  *
- * The device is not interactive in ambient mode and when the screen is off.
+ * The display is taken to be 'On' when it is not in ambient mode and the screen is not off.
  */
-internal interface DeviceInteractivity {
-    /** Whether the device is currently interactive. */
-    fun isInteractive(context: Context): Boolean
+internal interface DisplayMonitor {
+    /** Whether the display is currently on. */
+    val isDisplayOn: Boolean
 
     /**
-     * Suspends until the screen turns off, e.g. when the device enters ambient mode. Returns
-     * immediately if the device is already not interactive.
+     * Registers [handler] to be invoked when display changes are observed while [isDisplayOn] is
+     * `false` (for example, in ambient mode, when the screen is off, or when the display is
+     * suspended). May be invoked multiple times while [isDisplayOn] remains `false`, so [handler]
+     * must be idempotent.
+     *
+     * @return A callback that unregisters the listener.
      */
-    suspend fun awaitScreenOff(context: Context)
+    fun registerDisplayOffHandler(handler: () -> Unit): () -> Unit
 }
 
 /**
- * [DeviceInteractivity] backed by [PowerManager.isInteractive], which is false in ambient mode and
- * when the screen is off, and by the [Intent.ACTION_SCREEN_OFF] broadcast, which is sent when the
- * device stops being interactive.
+ * [DisplayMonitor] backed by [DisplayManager] and [DisplayManager.DisplayListener].
+ *
+ * Monitors [Display.DEFAULT_DISPLAY] (Wear devices have a single default display). Considers the
+ * display on while the device is fully awake or in interactive doze, and not on in ambient mode,
+ * when the screen is off, or when the display is suspended. Defaults to `true` when the display
+ * state is unknown, unavailable, or unrecognized.
  */
-internal object PowerManagerDeviceInteractivity : DeviceInteractivity {
-    override fun isInteractive(context: Context): Boolean =
-        ContextCompat.getSystemService(context, PowerManager::class.java)?.isInteractive ?: true
+internal class DisplayMonitorImpl
+@VisibleForTesting
+constructor(
+    private val getDisplayState: () -> Int?,
+    private val registerDisplayListener: ((DisplayManager.DisplayListener, Handler) -> Unit)?,
+    private val unregisterDisplayListener: (DisplayManager.DisplayListener) -> Unit,
+) : DisplayMonitor {
+    constructor(
+        context: Context
+    ) : this(
+        displayManager =
+            ContextCompat.getSystemService(
+                context.applicationContext ?: context,
+                DisplayManager::class.java,
+            )
+    )
 
-    override suspend fun awaitScreenOff(context: Context) {
-        val screenOff = CompletableDeferred<Unit>()
-        val receiver =
-            object : BroadcastReceiver() {
-                override fun onReceive(receiverContext: Context, intent: Intent) {
-                    if (intent.action == Intent.ACTION_SCREEN_OFF) {
-                        screenOff.complete(Unit)
+    private constructor(
+        displayManager: DisplayManager?
+    ) : this(
+        getDisplayState = { displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state },
+        registerDisplayListener =
+            displayManager?.let { manager ->
+                { listener, handler -> manager.registerDisplayListener(listener, handler) }
+            },
+        unregisterDisplayListener = { listener ->
+            displayManager?.unregisterDisplayListener(listener)
+        },
+    )
+
+    private val mainHandler: Handler by
+        lazy(LazyThreadSafetyMode.SYNCHRONIZED) { Handler(Looper.getMainLooper()) }
+
+    override val isDisplayOn: Boolean
+        get() =
+            when (getDisplayState()) {
+                Display.STATE_OFF,
+                Display.STATE_DOZE,
+                Display.STATE_DOZE_SUSPEND,
+                Display.STATE_ON_SUSPEND -> false
+                else -> true
+            }
+
+    /**
+     * Dispatches [handler] callbacks on the main thread, so callbacks may race with off-main-thread
+     * unregistration.
+     */
+    override fun registerDisplayOffHandler(handler: () -> Unit): () -> Unit {
+        val registerFn = registerDisplayListener ?: return {}
+        val listener =
+            object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) {}
+
+                override fun onDisplayRemoved(displayId: Int) {}
+
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId == Display.DEFAULT_DISPLAY && !isDisplayOn) {
+                        handler()
                     }
                 }
             }
-        ContextCompat.registerReceiver(
-            context,
-            receiver,
-            IntentFilter(Intent.ACTION_SCREEN_OFF),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        try {
-            // ACTION_SCREEN_OFF isn't re-delivered to receivers registered later, so the screen may
-            // already have turned off before the receiver was registered.
-            if (!isInteractive(context)) return
-            screenOff.await()
-        } finally {
-            context.unregisterReceiver(receiver)
-        }
+        registerFn(listener, mainHandler)
+        return { unregisterDisplayListener(listener) }
     }
 }
 

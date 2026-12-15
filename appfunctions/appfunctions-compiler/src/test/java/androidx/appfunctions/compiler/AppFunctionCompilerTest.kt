@@ -56,9 +56,8 @@ class AppFunctionCompilerTest {
         )
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}GlobalSignature_HandleAppFunctionRequestAdapter.kt",
-            goldenFileName = "adapter/${'$'}GlobalSignature_HandleAppFunctionRequestAdapter.KT",
+            expectGeneratedSourceFileName = "GlobalSignature_HandleAppFunctionRequestAdapter.kt",
+            goldenFileName = "adapter/GlobalSignature_HandleAppFunctionRequestAdapter.KT",
         )
     }
 
@@ -105,9 +104,8 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}SerializableSignature_HandleAppFunctionRequestAdapter.kt",
-            goldenFileName =
-                "adapter/${'$'}SerializableSignature_HandleAppFunctionRequestAdapter.KT",
+                "SerializableSignature_HandleAppFunctionRequestAdapter.kt",
+            goldenFileName = "adapter/SerializableSignature_HandleAppFunctionRequestAdapter.KT",
         )
     }
 
@@ -294,9 +292,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}AllPrimitiveInputFunctions_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}AllPrimitiveInputFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "AllPrimitiveInputFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/AllPrimitiveInputFunctions_AppFunctionInventory.KT",
         )
     }
 
@@ -309,9 +306,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}ParcelablePrimitiveFunctions_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}ParcelablePrimitiveFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "ParcelablePrimitiveFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/ParcelablePrimitiveFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -349,9 +345,8 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}FunctionWithSerializableProxyInput_AppFunctionInventory.kt",
-            goldenFileName =
-                "inventory/${'$'}FunctionWithSerializableProxyInput_AppFunctionInventory.KT",
+                "FunctionWithSerializableProxyInput_AppFunctionInventory.kt",
+            goldenFileName = "inventory/FunctionWithSerializableProxyInput_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -370,9 +365,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}SerializableInputFunctions_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}SerializableInputFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "SerializableInputFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/SerializableInputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -395,9 +389,8 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}DerivedSerializableInputFunctions_AppFunctionInventory.kt",
-            goldenFileName =
-                "inventory/${'$'}DerivedSerializableInputFunctions_AppFunctionInventory.KT",
+                "DerivedSerializableInputFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/DerivedSerializableInputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -421,9 +414,9 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}NestedDerivedSerializableInputFunctions_AppFunctionInventory.kt",
+                "NestedDerivedSerializableInputFunctions_AppFunctionInventory.kt",
             goldenFileName =
-                "inventory/${'$'}NestedDerivedSerializableInputFunctions_AppFunctionInventory.KT",
+                "inventory/NestedDerivedSerializableInputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -447,9 +440,8 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}DerivedSerializableOutputFunctions_AppFunctionInventory.kt",
-            goldenFileName =
-                "inventory/${'$'}DerivedSerializableOutputFunctions_AppFunctionInventory.KT",
+                "DerivedSerializableOutputFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/DerivedSerializableOutputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -473,9 +465,9 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}NestedDerivedSerializableOutputFunctions_AppFunctionInventory.kt",
+                "NestedDerivedSerializableOutputFunctions_AppFunctionInventory.kt",
             goldenFileName =
-                "inventory/${'$'}NestedDerivedSerializableOutputFunctions_AppFunctionInventory.KT",
+                "inventory/NestedDerivedSerializableOutputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -501,9 +493,9 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}AppFunctionWithInputFromDifferentPackage_AppFunctionInventory.kt",
+                "AppFunctionWithInputFromDifferentPackage_AppFunctionInventory.kt",
             goldenFileName =
-                "inventory/${'$'}AppFunctionWithInputFromDifferentPackage_AppFunctionInventory.KT",
+                "inventory/AppFunctionWithInputFromDifferentPackage_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -526,9 +518,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}FakeAllPrimitiveParamsImpl_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}FakeAllPrimitiveParamsImpl_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "FakeAllPrimitiveParamsImpl_AppFunctionInventory.kt",
+            goldenFileName = "inventory/FakeAllPrimitiveParamsImpl_AppFunctionInventory.KT",
         )
     }
 
@@ -545,9 +536,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}FakeAllPrimitiveReturnsImpl_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}FakeAllPrimitiveReturnsImpl_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "FakeAllPrimitiveReturnsImpl_AppFunctionInventory.kt",
+            goldenFileName = "inventory/FakeAllPrimitiveReturnsImpl_AppFunctionInventory.KT",
         )
     }
 
@@ -564,8 +554,8 @@ class AppFunctionCompilerTest {
         )
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName = "${'$'}IntEnumValueFunctions_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}IntEnumValueFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "IntEnumValueFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/IntEnumValueFunctions_AppFunctionInventory.KT",
         )
     }
 
@@ -582,9 +572,8 @@ class AppFunctionCompilerTest {
         )
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}StringEnumValueFunctions_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}StringEnumValueFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "StringEnumValueFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/StringEnumValueFunctions_AppFunctionInventory.KT",
         )
     }
 
@@ -597,9 +586,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}SerializableOutputFunctions_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}SerializableOutputFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "SerializableOutputFunctions_AppFunctionInventory.kt",
+            goldenFileName = "inventory/SerializableOutputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -624,9 +612,9 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}AppFunctionWithOutputFromDifferentPackage_AppFunctionInventory.kt",
+                "AppFunctionWithOutputFromDifferentPackage_AppFunctionInventory.kt",
             goldenFileName =
-                "inventory/${'$'}AppFunctionWithOutputFromDifferentPackage_AppFunctionInventory.KT",
+                "inventory/AppFunctionWithOutputFromDifferentPackage_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -650,9 +638,9 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}RecursiveSerializableInputFunctions_AppFunctionInventory.kt",
+                "RecursiveSerializableInputFunctions_AppFunctionInventory.kt",
             goldenFileName =
-                "inventory/${'$'}RecursiveSerializableInputFunctions_AppFunctionInventory.KT",
+                "inventory/RecursiveSerializableInputFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -749,9 +737,8 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
             expectGeneratedSourceFileName =
-                "${'$'}FunctionWithGenericSerializable_AppFunctionInventory.kt",
-            goldenFileName =
-                "inventory/${'$'}FunctionWithGenericSerializable_AppFunctionInventory.KT",
+                "FunctionWithGenericSerializable_AppFunctionInventory.kt",
+            goldenFileName = "inventory/FunctionWithGenericSerializable_AppFunctionInventory.KT",
         )
     }
 
@@ -1065,8 +1052,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName = "${'$'}SchemaAppFunctionInventory_Impl.kt",
-            goldenFileName = "inventory/${'$'}SchemaAppFunctionInventory_Impl.KT",
+            expectGeneratedSourceFileName = "SchemaAppFunctionInventory_Impl.kt",
+            goldenFileName = "inventory/SchemaAppFunctionInventory_Impl.KT",
         )
     }
 
@@ -1079,10 +1066,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName =
-                "${'$'}FunctionWithEmptySerializable_AppFunctionInventory.kt",
-            goldenFileName =
-                "inventory/${'$'}FunctionWithEmptySerializable_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "FunctionWithEmptySerializable_AppFunctionInventory.kt",
+            goldenFileName = "inventory/FunctionWithEmptySerializable_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -1117,7 +1102,7 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report,
             "OneOfSealedInterfaceFactory.kt",
-            "oneofserializable/\$OneOfSealedInterfaceFactory.KT",
+            "oneofserializable/OneOfSealedInterfaceFactory.KT",
         )
     }
 
@@ -1131,7 +1116,7 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report,
             "OneOfSealedClassFactory.kt",
-            "oneofserializable/\$OneOfSealedClassFactory.KT",
+            "oneofserializable/OneOfSealedClassFactory.KT",
         )
     }
 
@@ -1163,7 +1148,7 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report,
             "NestedOneOfSerializableWithinSerializableFactory.kt",
-            "oneofserializable/\$NestedOneOfSerializableWithinSerializableFactory.KT",
+            "oneofserializable/NestedOneOfSerializableWithinSerializableFactory.KT",
         )
     }
 
@@ -1182,8 +1167,8 @@ class AppFunctionCompilerTest {
 
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName = "${'$'}OneOfFunctions_AppFunctionInventory.kt",
-            goldenFileName = "oneofserializable/${'$'}OneOfFunctions_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "OneOfFunctions_AppFunctionInventory.kt",
+            goldenFileName = "oneofserializable/OneOfFunctions_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
@@ -1202,7 +1187,7 @@ class AppFunctionCompilerTest {
         compilationTestHelper.assertSuccessWithSourceContent(
             report,
             "NonSealedOneOfSerializableFactory.kt",
-            "oneofserializable/\$NonSealedOneOfSerializableFactory.KT",
+            "oneofserializable/NonSealedOneOfSerializableFactory.KT",
         )
     }
 
@@ -1220,8 +1205,8 @@ class AppFunctionCompilerTest {
         )
         compilationTestHelper.assertSuccessWithSourceContent(
             report = report,
-            expectGeneratedSourceFileName = "${'$'}DeprecatedFunction_AppFunctionInventory.kt",
-            goldenFileName = "inventory/${'$'}DeprecatedFunction_AppFunctionInventory.KT",
+            expectGeneratedSourceFileName = "DeprecatedFunction_AppFunctionInventory.kt",
+            goldenFileName = "inventory/DeprecatedFunction_AppFunctionInventory.KT",
         )
         compilationTestHelper.assertSuccessWithResourceContent(
             report = report,
