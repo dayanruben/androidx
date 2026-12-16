@@ -1063,8 +1063,10 @@ public class Component extends PaintOperation
      * @param visibility can be VISIBLE, INVISIBLE or GONE
      */
     public void setVisibility(int visibility) {
-        if (visibility != mVisibility || visibility != mScheduledVisibility) {
-            mScheduledVisibility = visibility;
+        int baseVisibility = Visibility.clearOverride(visibility);
+        int currentBaseScheduled = Visibility.clearOverride(mScheduledVisibility);
+        mScheduledVisibility = baseVisibility;
+        if (baseVisibility != currentBaseScheduled) {
             invalidateMeasure();
             if (mParent != null) {
                 mParent.invalidateMeasure();
@@ -1349,6 +1351,9 @@ public class Component extends PaintOperation
         if (!canAnimate) {
             snapToAuthoritativeLayout(
                     context, /* triggerLayout= */ false, /* syncDecorators= */ false);
+            if (holdingBefore) {
+                m.setVisibility(mLayoutVisibility);
+            }
             mFirstLayout = false;
             return;
         }
@@ -1367,6 +1372,9 @@ public class Component extends PaintOperation
                     targetVisibility)) {
                 snapToAuthoritativeLayout(
                         context, /* triggerLayout= */ false, /* syncDecorators= */ false);
+                if (holdingBefore) {
+                    m.setVisibility(mLayoutVisibility);
+                }
                 mFirstLayout = false;
                 return;
             }
@@ -1397,15 +1405,22 @@ public class Component extends PaintOperation
             // exits) so descendants continue painting inside the exit layer; for entering
             // animations (including INVISIBLE -> VISIBLE with BEFORE), propagate VISIBLE right away
             // so child components render inside the enter layer instead of popping in at
-            // completion.
+            // completion, and sync MeasurePass visibility so cached ancestor relayouts do not
+            // observe stale pre-enter INVISIBLE after holdingBefore becomes false.
             if (!mComponentAnimation.isExiting()) {
                 setCurrentVisibility(mLayoutVisibility);
+                if (holdingBefore) {
+                    m.setVisibility(mLayoutVisibility);
+                }
             }
             updateComponentValues(context, mWidth, mHeight);
             markNeedsBoundsAnimation();
         } else {
             snapToAuthoritativeLayout(
                     context, mComponentAnimation.isHoldingLayout(), /* syncDecorators= */ false);
+            if (holdingBefore) {
+                m.setVisibility(mLayoutVisibility);
+            }
         }
         mFirstLayout = false;
     }
@@ -2371,11 +2386,25 @@ public class Component extends PaintOperation
     }
 
     /**
+     * Returns true when this component has already been laid out as {@code GONE}, is scheduled to
+     * remain {@code GONE}, and has no active animation. Under {@code COMPOSITIONAL_MEASURE}, such
+     * subtrees are skipped during measure and paint, so invalidations inside them must not dirty
+     * visible ancestors or trigger repaints.
+     */
+    private boolean isStablyGoneForMeasure() {
+        return !mFirstLayout
+                && Visibility.isGone(mVisibility)
+                && Visibility.isGone(mScheduledVisibility)
+                && Visibility.isGone(mLayoutVisibility)
+                && mComponentAnimation == null
+                && mAnimateMeasure == null;
+    }
+
+    /**
      * Mark itself as needing to be remeasured, and walk back up the tree to mark each parents as
      * well.
      */
     public void invalidateMeasure() {
-        needsRepaint();
         mNeedsMeasure = true;
 
         try {
@@ -2383,6 +2412,27 @@ public class Component extends PaintOperation
             if (root != null) {
                 CoreDocument doc = root.getDocument();
                 MeasurePolicy policy = LayoutManager.getMeasurePolicy(doc);
+                if (LayoutManager.isCompositionalMeasure(doc)) {
+                    if (isStablyGoneForMeasure()) {
+                        return;
+                    }
+                    Component check = mParent;
+                    while (check != null) {
+                        if (check.isStablyGoneForMeasure()) {
+                            Component p = mParent;
+                            while (p != null) {
+                                p.mNeedsMeasure = true;
+                                if (p == check) {
+                                    break;
+                                }
+                                p = p.mParent;
+                            }
+                            return;
+                        }
+                        check = check.mParent;
+                    }
+                }
+                needsRepaint();
                 Component p = mParent;
                 while (p != null) {
                     p.mNeedsMeasure = true;
@@ -2398,6 +2448,7 @@ public class Component extends PaintOperation
             // Fallback during inflation/setup
         }
 
+        needsRepaint();
         Component p = mParent;
         while (p != null) {
             p.mNeedsMeasure = true;

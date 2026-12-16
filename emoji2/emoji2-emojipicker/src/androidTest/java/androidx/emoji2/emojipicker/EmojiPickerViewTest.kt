@@ -18,19 +18,29 @@ package androidx.emoji2.emojipicker
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.SparseArray
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.ImageView
+import android.widget.PopupWindow
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.emoji2.emojipicker.R as EmojiPickerViewR
 import androidx.emoji2.emojipicker.test.R
 import androidx.emoji2.text.EmojiCompat
+import androidx.emoji2.text.MetadataRepo
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ApplicationProvider
@@ -40,11 +50,13 @@ import androidx.test.espresso.UiController
 import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.longClick
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.contrib.RecyclerViewActions
 import androidx.test.espresso.matcher.BoundedMatcher
 import androidx.test.espresso.matcher.RootMatchers.hasWindowLayoutParams
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.util.HumanReadables
@@ -54,12 +66,15 @@ import androidx.test.filters.LargeTest
 import androidx.test.filters.SdkSuppress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import org.hamcrest.CoreMatchers.allOf
+import org.hamcrest.CoreMatchers.sameInstance
 import org.hamcrest.Description
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -141,23 +156,7 @@ class EmojiPickerViewTest {
         context = ApplicationProvider.getApplicationContext()
         // EmojiPickerView loads the bundled emoji list on a background coroutine before inflating
         // its header and body RecyclerViews on the main thread. Wait until inflation completes.
-        val inflated = CountDownLatch(1)
-        activityTestRule.scenario.onActivity {
-            if (it.emojiPickerView.childCount > 0) {
-                inflated.countDown()
-            } else {
-                it.emojiPickerView.setOnHierarchyChangeListener(
-                    object : ViewGroup.OnHierarchyChangeListener {
-                        override fun onChildViewAdded(parent: View?, child: View?) {
-                            inflated.countDown()
-                        }
-
-                        override fun onChildViewRemoved(parent: View?, child: View?) {}
-                    }
-                )
-            }
-        }
-        assertTrue(inflated.await(10, TimeUnit.SECONDS))
+        awaitInflated { it.emojiPickerView }
     }
 
     @Test
@@ -225,6 +224,50 @@ class EmojiPickerViewTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = 26)
+    fun testStickyVariant_pickerInsidePopupWindow() {
+        val host = showEmojiPickerInPopupWindow()
+        try {
+            val noseBounds = longClickEmojiIn(host, NOSE_EMOJI)
+            // The variants are in a window of their own, right above the long clicked emoji. The
+            // tolerance is less than the height of the emoji, so that a popup covering it fails.
+            onView(createEmojiViewMatcher(NOSE_EMOJI_DARK))
+                .inRoot(hasWindowLayoutParams())
+                .check { view, noViewFoundException ->
+                    view ?: throw noViewFoundException
+                    val popupBounds = view.rootView.screenBounds()
+                    assertTrue(
+                        "Variant popup $popupBounds is not above the emoji $noseBounds",
+                        noseBounds.centerX() in popupBounds.left..popupBounds.right &&
+                            abs(popupBounds.bottom - noseBounds.top) < noseBounds.height() / 2,
+                    )
+                }
+                .perform(click())
+            onView(allOf(createEmojiViewMatcher(NOSE_EMOJI_DARK), isInside(host)))
+                .check(matches(isDisplayed()))
+        } finally {
+            activityTestRule.scenario.onActivity { host.window.dismiss() }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 26)
+    fun testVariantPopup_dismissedWithHostPopupWindow() {
+        val host = showEmojiPickerInPopupWindow()
+        try {
+            longClickEmojiIn(host, NOSE_EMOJI)
+            onView(createEmojiViewMatcher(NOSE_EMOJI_DARK))
+                .inRoot(hasWindowLayoutParams())
+                .check(matches(isDisplayed()))
+        } finally {
+            activityTestRule.scenario.onActivity { host.window.dismiss() }
+        }
+        onView(createEmojiViewMatcher(NOSE_EMOJI_DARK))
+            .inRoot(hasWindowLayoutParams())
+            .check(doesNotExist())
+    }
+
+    @Test
     @SdkSuppress(minSdkVersion = 24)
     fun testStickyVariant_staleMappingFallsBackToBaseEmoji() {
         val categorizedEmojiData = BundledEmojiListLoader.getCategorizedEmojiData()
@@ -280,6 +323,250 @@ class EmojiPickerViewTest {
     @Test(expected = UnsupportedOperationException::class)
     fun testAddView_throwsException() {
         activityTestRule.scenario.onActivity { it.emojiPickerView.addView(View(context)) }
+    }
+
+    @Test
+    fun testSetGridAttributes_laidOutBeforeEmojiListLoaded_appliedOnceLoaded() {
+        val loadGate = CountDownLatch(1)
+        val laidOut = CountDownLatch(1)
+        lateinit var emojiPickerView: EmojiPickerView
+        try {
+            activityTestRule.scenario.onActivity {
+                // Put the loader back in its cold start state and hold the load, so that the view
+                // is laid out while the first EmojiPickerView of the process is still loading.
+                BundledEmojiListLoader.resetForTesting()
+                emojiPickerView = EmojiPickerView(LoadBlockingContext(it, loadGate))
+                emojiPickerView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    laidOut.countDown()
+                }
+                it.setContentView(emojiPickerView)
+            }
+            assertTrue(laidOut.await(10, TimeUnit.SECONDS))
+            activityTestRule.scenario.onActivity {
+                assertTrue(emojiPickerView.isLaidOut)
+                assertThrows(IllegalStateException::class.java) {
+                    BundledEmojiListLoader.getCategorizedEmojiData()
+                }
+
+                // Must not try to show the emoji list that is not loaded yet (b/543076361).
+                emojiPickerView.emojiGridColumns = 5
+                emojiPickerView.emojiGridRows = 3f
+            }
+        } finally {
+            loadGate.countDown()
+        }
+
+        awaitInflated { emojiPickerView }
+        activityTestRule.scenario.onActivity {
+            assertEquals(5, emojiPickerView.bodySpanCount())
+            assertEquals(3f, emojiPickerView.emojiGridRows)
+        }
+    }
+
+    @Test
+    fun testSetEmojiGridColumns_shownBeforeLaidOut_applied() {
+        lateinit var emojiPickerView: EmojiPickerView
+        activityTestRule.scenario.onActivity { emojiPickerView = EmojiPickerView(it) }
+        // The view is never attached to a window, so it shows the emoji list without being laid
+        // out.
+        awaitInflated { emojiPickerView }
+
+        activityTestRule.scenario.onActivity {
+            assertFalse(emojiPickerView.isLaidOut)
+            emojiPickerView.emojiGridColumns = 5
+            assertEquals(5, emojiPickerView.bodySpanCount())
+        }
+    }
+
+    @Test
+    fun testEmojiCompatInitialized_beforeEmojiListShown_refreshesOnceShown() {
+        val loadGate = CountDownLatch(1)
+        val refreshed = CountDownLatch(1)
+        val metadataRepoLoader = HoldingMetadataRepoLoader()
+        val originalEmojiCompatLoaded = EmojiPickerView.emojiCompatLoaded
+        var originalEmojiCompat: EmojiCompat? = null
+        lateinit var emojiPickerView: EmojiPickerView
+        try {
+            try {
+                activityTestRule.scenario.onActivity {
+                    originalEmojiCompat =
+                        if (EmojiCompat.isConfigured()) EmojiCompat.get() else null
+                    // Put the process back in its cold start state: EmojiCompat is still loading
+                    // and the emoji list is not loaded. Hold the load, so that EmojiCompat
+                    // finishes loading before the view shows the emoji list.
+                    EmojiPickerView.emojiCompatLoaded = false
+                    EmojiCompat.reset(
+                            object : EmojiCompat.Config(metadataRepoLoader) {}
+                                // By default EmojiCompat does not load on API 35 and above.
+                                .setUseAfterUpdatableSystemFonts(true)
+                                // EmojiCompatInitializer calls load() on the current instance
+                                // shortly after the first activity of the process resumes, which
+                                // is only allowed with this strategy.
+                                .setMetadataLoadStrategy(EmojiCompat.LOAD_STRATEGY_MANUAL)
+                        )
+                        .load()
+                    BundledEmojiListLoader.resetForTesting()
+                    emojiPickerView = EmojiPickerView(LoadBlockingContext(it, loadGate))
+                    emojiPickerView.setOnHierarchyChangeListener(
+                        object : ViewGroup.OnHierarchyChangeListener {
+                            override fun onChildViewAdded(parent: View?, child: View?) {
+                                // The view is showing the emoji list and sets the body adapter
+                                // right after this. Observe that adapter as soon as the view is
+                                // done, which is before the reload for EmojiCompat can refresh it.
+                                Handler(Looper.getMainLooper()).post {
+                                    emojiPickerView
+                                        .bodyAdapter()
+                                        .registerAdapterDataObserver(
+                                            object : RecyclerView.AdapterDataObserver() {
+                                                override fun onChanged() {
+                                                    refreshed.countDown()
+                                                }
+                                            }
+                                        )
+                                }
+                            }
+
+                            override fun onChildViewRemoved(parent: View?, child: View?) {}
+                        }
+                    )
+                }
+                metadataRepoLoader.finishLoading()
+                // EmojiCompat notifies the view on the main thread, ahead of this block.
+                activityTestRule.scenario.onActivity {
+                    assertTrue(EmojiPickerView.emojiCompatLoaded)
+                    assertEquals(0, emojiPickerView.childCount)
+                }
+            } finally {
+                loadGate.countDown()
+            }
+
+            // Must reload the emoji list with EmojiCompat and refresh the view once it is shown,
+            // rather than refresh a view that is not shown yet or skip the refresh.
+            assertTrue(refreshed.await(10, TimeUnit.SECONDS))
+        } finally {
+            activityTestRule.scenario.onActivity {
+                EmojiCompat.reset(originalEmojiCompat)
+                EmojiPickerView.emojiCompatLoaded = originalEmojiCompatLoaded
+            }
+        }
+    }
+
+    /** Waits until the [EmojiPickerView] returned by [emojiPickerView] has inflated its content. */
+    private fun awaitInflated(emojiPickerView: (EmojiPickerViewTestActivity) -> EmojiPickerView) {
+        val inflated = CountDownLatch(1)
+        activityTestRule.scenario.onActivity {
+            val view = emojiPickerView(it)
+            if (view.childCount > 0) {
+                inflated.countDown()
+            } else {
+                view.setOnHierarchyChangeListener(
+                    object : ViewGroup.OnHierarchyChangeListener {
+                        override fun onChildViewAdded(parent: View?, child: View?) {
+                            inflated.countDown()
+                        }
+
+                        override fun onChildViewRemoved(parent: View?, child: View?) {}
+                    }
+                )
+            }
+        }
+        assertTrue(inflated.await(10, TimeUnit.SECONDS))
+    }
+
+    private fun EmojiPickerView.bodySpanCount(): Int =
+        (findViewById<RecyclerView>(EmojiPickerViewR.id.emoji_picker_body).layoutManager
+                as GridLayoutManager)
+            .spanCount
+
+    private fun EmojiPickerView.bodyAdapter(): RecyclerView.Adapter<*> =
+        findViewById<RecyclerView>(EmojiPickerViewR.id.emoji_picker_body).adapter!!
+
+    /**
+     * An [EmojiCompat.MetadataRepoLoader] that keeps [EmojiCompat] loading until [finishLoading] is
+     * called, and then loads empty metadata.
+     */
+    private class HoldingMetadataRepoLoader : EmojiCompat.MetadataRepoLoader {
+        @Volatile private var loaderCallback: EmojiCompat.MetadataRepoLoaderCallback? = null
+
+        override fun load(loaderCallback: EmojiCompat.MetadataRepoLoaderCallback) {
+            this.loaderCallback = loaderCallback
+        }
+
+        fun finishLoading() {
+            loaderCallback!!.onLoaded(MetadataRepo.create(Typeface.DEFAULT))
+        }
+    }
+
+    /**
+     * A [Context] whose [getResources] blocks off the main thread until [gate] opens.
+     * [BundledEmojiListLoader.load] starts by reading resources on a background thread, so this
+     * holds the load of an [EmojiPickerView] created with this context, while the view itself keeps
+     * working on the main thread.
+     */
+    private class LoadBlockingContext(base: Context, private val gate: CountDownLatch) :
+        ContextWrapper(base) {
+        override fun getResources(): Resources {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                gate.await()
+            }
+            return super.getResources()
+        }
+    }
+
+    private class HostPopup(val window: PopupWindow, val emojiPickerView: EmojiPickerView)
+
+    /**
+     * Shows a second [EmojiPickerView] in a [PopupWindow] over the middle of the activity, away
+     * from the system bars, and waits for it to inflate.
+     */
+    private fun showEmojiPickerInPopupWindow(): HostPopup {
+        lateinit var host: HostPopup
+        activityTestRule.scenario.onActivity {
+            val decorView = it.window.decorView
+            val emojiPickerView = EmojiPickerView(it)
+            val window =
+                PopupWindow(
+                    emojiPickerView,
+                    decorView.width * 3 / 4,
+                    decorView.height / 2,
+                    /* focusable= */ true,
+                )
+            window.showAtLocation(decorView, Gravity.CENTER, 0, 0)
+            host = HostPopup(window, emojiPickerView)
+        }
+        awaitInflated { host.emojiPickerView }
+        return host
+    }
+
+    /**
+     * Matches the views of the picker inside [host] only, so that an interaction can't silently
+     * fall back to the activity's own picker.
+     */
+    private fun isInside(host: HostPopup) =
+        isDescendantOfA(sameInstance<View>(host.emojiPickerView))
+
+    /**
+     * Scrolls the picker inside [host] to [emoji] and long clicks it.
+     *
+     * @return the bounds of the long clicked emoji on screen
+     */
+    private fun longClickEmojiIn(host: HostPopup, emoji: String): Rect {
+        onView(allOf(withId(EmojiPickerViewR.id.emoji_picker_body), isInside(host)))
+            .perform(RecyclerViewActions.scrollToHolder(createEmojiViewHolderMatcher(emoji)))
+        val bounds = Rect()
+        onView(allOf(createEmojiViewMatcher(emoji), isInside(host)))
+            .check { view, noViewFoundException ->
+                view ?: throw noViewFoundException
+                bounds.set(view.screenBounds())
+            }
+            .perform(longClick())
+        return bounds
+    }
+
+    private fun View.screenBounds(): Rect {
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        return Rect(location[0], location[1], location[0] + width, location[1] + height)
     }
 
     private fun createEmojiViewHolderMatcher(emoji: String) =

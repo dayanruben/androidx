@@ -21,8 +21,9 @@
   `evalIntrinsicChain`, `computeLinearIntrinsic`, `measureLinear`, `measureBox`, `measureFlow`,
   `collapsibleSelect`, `collapsibleSelectTree`, `fitBoxSelect`, `zOrderHitTest`, `Length.toPx`,
   `chainEffectiveVis`, `Track`, `PresenceTrack`, `IdealComponent`, `StateLayoutDriver`,
-  `bounceEasing`, `overshootEasing`, `applyLayoutTree`, `paintVisibleIds`, `tickTree`) using
-  exact rational (`Rat`) arithmetic and emits 2,100 cross-player oracle vectors to stdout
+  `bounceEasing`, `overshootEasing`, `applyLayoutTree`, `paintVisibleIds`, `tickTree`,
+  `ITree.partialPass`, `VTree.paintFrame`, `GTree.paintFrameG`) using
+  exact rational (`Rat`) arithmetic and emits 2,450 cross-player oracle vectors to stdout
   (redirected into `src/test/resources/lean_compositional_oracles.txt` for JVM and
   cross-player verification).
 -/
@@ -1971,9 +1972,391 @@ private def genIncrementalVectors : Gen (List (String × String × String)) := d
       String.intercalate "/" frameExps)]
   pure out
 
+/-! ### 21. `FRAME_QUIESCENCE`: frame-loop visibility & idle-frame quiescence (`RemoteLayout.Incremental.VTree`)
+
+100 multi-frame documents across four topologies (`CR`: `CollapsibleRowLayout`, `CC`:
+`CollapsibleColumnLayout`, `FB`: `FitBoxLayout`, `GA`: `Column` → `Box(visVar)` →
+`CollapsibleRow` matching the `stocks.rc` `470x284` shape). Every node with an attached
+`ComponentVisibilityOperation` (including `VISIBLE` children!) is re-evaluated on every frame
+through `VTree.paintFrame VTree.setVisFixed VTree.layoutVis`. On every frame the generator asserts
+both MV=5 and MV≤4-poisoned 1-frame quiescence (`repaintNext == false`, `relayoutCount` unchanged
+on subsequent idle frames) and emits the expected per-node effective visibilities. -/
+
+private structure FQNodeSpec where
+  id : Nat
+  parent : Nat
+  kind : String -- "C", "B", "CR", "CC", "FB"
+  mainSize : Nat
+  visVar : Option Nat
+  deriving Inhabited
+
+private def fqStoreFromList (assigns : List (Nat × Visibility)) : VStore := fun vid =>
+  match assigns.find? (fun p => p.1 == vid) with
+  | some (_, v) => v
+  | none => .visible
+
+private def genFrameQuiescenceVectors : Gen (List (String × String × String)) := do
+  let mut out : List (String × String × String) := []
+  let visPool : Array Visibility := #[.visible, .visible, .invisible, .gone]
+  let childSizes : Array Nat := #[30, 45, 60, 80, 110]
+  let fitSizes : Array Nat := #[40, 70, 100, 140, 180]
+  let crLimits : Array Nat := #[40, 80, 110, 150, 220]
+  let fbLimits : Array Nat := #[30, 60, 100, 150, 220]
+
+  for idx in List.range 100 do
+    let family : String :=
+      if idx < 25 then "CR"
+      else if idx < 45 then "CC"
+      else if idx < 70 then "FB"
+      else "GA"
+    let limitsPool := if family == "FB" then fbLimits else crLimits
+    let lim0 ← gPick limitsPool
+    let mut specs : List FQNodeSpec := []
+    let mut varIds : List Nat := []
+    let mut initTree : VTree := default
+    let mut resizeTargetId : Nat := 10
+
+    if family == "GA" then
+      -- Column(1) -> Box(2, visVar=10) -> CollapsibleRow(3, optional visVar=11) -> 2..3 exact boxes
+      let hasCrVis := (idx % 2) == 0
+      let crVis : Option Nat := if hasCrVis then some 11 else none
+      let nKids ← gPick #[2, 3]
+      let mut kids : List VTree := []
+      let mut childSpecs : List FQNodeSpec := []
+      let mut nextVar := 12
+      for k in List.range nKids do
+        let sz ← gPick childSizes
+        let cid := 4 + k
+        let vid := nextVar
+        nextVar := nextVar + 1
+        varIds := varIds ++ [vid]
+        kids := kids ++ [.node cid .box sz (some vid) ⟨.visible, none⟩ ⟨.visible, none⟩ []]
+        childSpecs := childSpecs ++ [⟨cid, 3, "B", sz, some vid⟩]
+      varIds := (if hasCrVis then [10, 11] else [10]) ++ varIds
+      let crNode : VTree :=
+        .node 3 (.collapsibleRow lim0) lim0 crVis ⟨.visible, none⟩ ⟨.visible, none⟩ kids
+      let boxNode : VTree :=
+        .node 2 .box 240 (some 10) ⟨.visible, none⟩ ⟨.visible, none⟩ [crNode]
+      initTree := .node 1 .column 240 none ⟨.visible, none⟩ ⟨.visible, none⟩ [boxNode]
+      specs := [⟨1, 0, "C", 240, none⟩, ⟨2, 1, "B", 240, some 10⟩, ⟨3, 2, "CR", lim0, crVis⟩] ++
+        childSpecs
+      resizeTargetId := 3
+    else
+      -- Top-level CollapsibleRow / CollapsibleColumn / FitBox (id=10) with optional selfVisVar=10
+      let hasSelfVis := (idx % 2) == 0
+      let selfVis : Option Nat := if hasSelfVis then some 10 else none
+      if hasSelfVis then varIds := [10]
+      let nKids ← gPick #[2, 3, 4]
+      let szPool := if family == "FB" then fitSizes else childSizes
+      let mut kids : List VTree := []
+      let mut childSpecs : List FQNodeSpec := []
+      for k in List.range nKids do
+        let sz ← gPick szPool
+        let cid := 11 + k
+        let vid := 11 + k
+        varIds := varIds ++ [vid]
+        kids := kids ++ [.node cid .box sz (some vid) ⟨.visible, none⟩ ⟨.visible, none⟩ []]
+        childSpecs := childSpecs ++ [⟨cid, 10, "B", sz, some vid⟩]
+      let kKind : VKind := if family == "FB" then .fitBox lim0 else .collapsibleRow lim0
+      initTree := .node 10 kKind lim0 selfVis ⟨.visible, none⟩ ⟨.visible, none⟩ kids
+      specs := [⟨10, 0, family, lim0, selfVis⟩] ++ childSpecs
+      resizeTargetId := 10
+
+    let nFrames ← gPick #[2, 3]
+    let mut st : VTree.FrameState :=
+      { tree := initTree
+        rootNeedsMeasure := true
+        needsRepaintFlag := true
+        repaintNext := false
+        relayoutCount := 0 }
+    let mut stMv4 : VTree.FrameState := st
+    let mut curLim := lim0
+    let mut frameSpecs : List String := []
+    let mut frameExps : List String := []
+
+    for fi in List.range nFrames do
+      let newLim ← if fi == 0 then pure lim0 else gPick limitsPool
+      let mut assigns : List (Nat × Visibility) := []
+      for vid in varIds do
+        let v ←
+          if family == "GA" && fi == 0 && vid == 10 then
+            -- Force GONE outer ancestor on Frame 0 for 2/3 of GA cases (stocks.rc 470x284 shape)
+            if (idx % 3) != 2 then pure Visibility.gone else gPick visPool
+          else if family == "GA" && fi == 1 && vid == 10 then
+            -- Recover to VISIBLE (or stay GONE) on Frame 1
+            gPick #[.visible, .visible, .gone, .invisible]
+          else
+            gPick visPool
+        assigns := assigns ++ [(vid, v)]
+      let σ := fqStoreFromList assigns
+      if fi > 0 && newLim != curLim then
+        st := { st with
+          tree := VTree.setLimit resizeTargetId newLim st.tree
+          rootNeedsMeasure := true
+          needsRepaintFlag := true }
+        stMv4 := { stMv4 with
+          tree := VTree.setLimit resizeTargetId newLim stMv4.tree
+          rootNeedsMeasure := true
+          needsRepaintFlag := true }
+        curLim := newLim
+      -- Frame step + 2 idle follow-up frames to assert quiescence in the generator itself.
+      let st1 := VTree.paintFrame VTree.setVisFixed VTree.layoutVis σ st
+      let st2 := VTree.paintFrame VTree.setVisFixed VTree.layoutVis σ st1
+      let st3 := VTree.paintFrame VTree.setVisFixed VTree.layoutVis σ st2
+      if st2.repaintNext || st3.repaintNext || st2.relayoutCount != st1.relayoutCount ||
+          st3.relayoutCount != st1.relayoutCount then
+        panic! s!"FRAME_QUIESCENCE MV=5 failed to quiesce on vector {idx} frame {fi}"
+      let eff2 := VTree.effectiveVisList .visible st2.tree
+      let eff3 := VTree.effectiveVisList .visible st3.tree
+      if eff2 != eff3 then
+        panic! s!"FRAME_QUIESCENCE MV=5 effective vis drifted on vector {idx} frame {fi}"
+      -- Also verify MV≤4 poisoned layout quiesces.
+      let m1 := VTree.paintFrame VTree.setVisFixed VTree.layoutVisLegacyPoisoned σ stMv4
+      let m2 := VTree.paintFrame VTree.setVisFixed VTree.layoutVisLegacyPoisoned σ m1
+      if m2.repaintNext || m2.relayoutCount != m1.relayoutCount then
+        panic! s!"FRAME_QUIESCENCE MV<=4 failed to quiesce on vector {idx} frame {fi}"
+      st := st2
+      stMv4 := m2
+
+      let assignStr := String.intercalate "," (assigns.map fun (vid, v) => s!"{vid}={fmtVis v}")
+      frameSpecs := frameSpecs ++ [s!"{curLim}@{assignStr}"]
+      let expStr := String.intercalate "," (eff2.map fun (nid, v) => s!"{nid}:{fmtVis v}")
+      frameExps := frameExps ++ [expStr]
+
+    let nodeSpecStr := String.intercalate ";" (specs.map fun n =>
+      let vv := match n.visVar with | some v => s!"{v}" | none => "-"
+      s!"{n.id},{n.parent},{n.kind},{n.mainSize},{vv}")
+    let spec := s!"{family}|{nodeSpecStr}|{String.intercalate "/" frameSpecs}"
+    let exp := String.intercalate "/" frameExps
+    out := out ++ [(s!"quiesce_{family.toLower}_{idx}", spec, exp)]
+  pure out
+
+/-! ### 22. `PAINT_VAR_QUIESCENCE`: post-layout paint-phase `CoreText`/`TextMerge`/`ColorExpression` quiescence (`RemoteLayout.Incremental.GTree`)
+
+100 multi-frame wire documents across four topologies (`CCW`: `CarControlsWidget` `Column` →
+`GONE`/`VISIBLE` dynamic `CoreText`; `GAT`: `GONE`-ancestor `Box` → `Column` → dynamic
+`CoreText`s; `FBT`: `FitBox` → `[Box, CoreText]` with unselected `OVERRIDE_GONE` `CoreText`s;
+`CRT`: `CollapsibleRow` → `[Box, (Box), CoreText]` with both overflowed-past `OVERRIDE_GONE`
+`CoreText`s and shrink-to-fit promotion). Every `CoreText` is driven by a fresh `TextMerge` and
+`ColorExpression` on every paint. The generator asserts quiescence (`repaintNext == false`,
+`relayoutCount` unchanged, effective visibility & measured width stable) under `storeWriteFixed` +
+`invFixed`, and emits exact per-node effective visibilities and `CoreText` measured widths. -/
+
+private structure PVNodeSpec where
+  id : Nat
+  parent : Nat
+  kind : String -- "C", "B", "CR", "FB", "T"
+  param : Nat   -- mainSize for containers/boxes, valVar id for "T"
+  visVar : Option Nat
+  deriving Inhabited
+
+private def pvValStoreFromList (assigns : List (Nat × Nat)) : ValStore := fun vid =>
+  match assigns.find? (fun p => p.1 == vid) with
+  | some (_, v) => v
+  | none => 0
+
+private def fmtOptNat : Option Nat → String
+  | some n => s!"{n}"
+  | none => "-"
+
+private def genPaintVarQuiescenceVectors : Gen (List (String × String × String)) := do
+  let mut out : List (String × String × String) := []
+  let visPool : Array Visibility := #[.visible, .visible, .invisible, .gone]
+  let textWidths : Array Nat := #[0, 24, 40, 64, 96, 128]
+  let fitTextWidths : Array Nat := #[24, 40, 64]
+  let fitBoxSizes : Array Nat := #[60, 100, 140]
+  let fitLimits : Array Nat := #[80, 120, 160]
+  let crBoxSizes : Array Nat := #[40, 60, 80]
+  let crTextWidths : Array Nat := #[24, 40, 64, 96, 128]
+  let crLimits : Array Nat := #[80, 120, 160, 200]
+
+  for idx in List.range 100 do
+    let family : String :=
+      if idx < 30 then "CCW"
+      else if idx < 55 then "GAT"
+      else if idx < 80 then "FBT"
+      else "CRT"
+    let mut specs : List PVNodeSpec := []
+    let mut visVars : List Nat := []
+    let mut valVars : List Nat := []
+    let mut initTree : GTree := default
+    let mut resizeTargetId : Nat := 1
+    let mut lim0 : Nat := 240
+
+    if family == "CCW" then
+      -- Column(1, 240) -> [Box(2, 60), CoreText(3, visVar=10, valVar=20), CoreText(4, visVar=11, valVar=21)]
+      lim0 := 240
+      visVars := [10, 11]
+      valVars := [20, 21]
+      let boxNode : GTree :=
+        .node 2 (.box 60) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let t1 : GTree :=
+        .node 3 (.coreText 20) (some 10) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let t2 : GTree :=
+        .node 4 (.coreText 21) (some 11) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      initTree :=
+        .node 1 (.column 240) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false [boxNode, t1, t2]
+      specs := [⟨1, 0, "C", 240, none⟩, ⟨2, 1, "B", 60, none⟩,
+                ⟨3, 1, "T", 20, some 10⟩, ⟨4, 1, "T", 21, some 11⟩]
+      resizeTargetId := 1
+    else if family == "GAT" then
+      -- Column(1, 240) -> Box(2, 240, visVar=10) -> Column(3, 240) -> [CoreText(4, visVar=11, valVar=20), CoreText(5, none, valVar=21)]
+      lim0 := 240
+      visVars := [10, 11]
+      valVars := [20, 21]
+      let t1 : GTree :=
+        .node 4 (.coreText 20) (some 11) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let t2 : GTree :=
+        .node 5 (.coreText 21) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let innerCol : GTree :=
+        .node 3 (.column 240) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false [t1, t2]
+      let gateBox : GTree :=
+        .node 2 (.box 240) (some 10) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false [innerCol]
+      initTree :=
+        .node 1 (.column 240) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false [gateBox]
+      specs := [⟨1, 0, "C", 240, none⟩, ⟨2, 1, "B", 240, some 10⟩,
+                ⟨3, 2, "C", 240, none⟩, ⟨4, 3, "T", 20, some 11⟩, ⟨5, 3, "T", 21, none⟩]
+      resizeTargetId := 1
+    else if family == "FBT" then
+      -- FitBox(10, lim0) -> [Box(11, bSz, visVar=10), CoreText(12, visVar=11, valVar=20), CoreText(13, none, valVar=21)]
+      lim0 ← gPick fitLimits
+      let bSz ← gPick fitBoxSizes
+      visVars := [10, 11]
+      valVars := [20, 21]
+      let bNode : GTree :=
+        .node 11 (.box bSz) (some 10) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let t1 : GTree :=
+        .node 12 (.coreText 20) (some 11) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let t2 : GTree :=
+        .node 13 (.coreText 21) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      initTree :=
+        .node 10 (.fitBox lim0) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false [bNode, t1, t2]
+      specs := [⟨10, 0, "FB", lim0, none⟩, ⟨11, 10, "B", bSz, some 10⟩,
+                ⟨12, 10, "T", 20, some 11⟩, ⟨13, 10, "T", 21, none⟩]
+      resizeTargetId := 10
+    else
+      -- CRT: CollapsibleRow(10, lim0) -> [Box(11, b1), (optional Box(12, b2)), CoreText(13, visVar=10, valVar=20)]
+      lim0 ← gPick crLimits
+      let b1 ← gPick crBoxSizes
+      let hasSecondBox := (idx % 2) == 0
+      visVars := [10]
+      valVars := [20]
+      let box1 : GTree :=
+        .node 11 (.box b1) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      let tNode : GTree :=
+        .node 13 (.coreText 20) (some 10) true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+          none none false []
+      if hasSecondBox then
+        let b2 ← gPick crBoxSizes
+        let box2 : GTree :=
+          .node 12 (.box b2) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+            none none false []
+        initTree :=
+          .node 10 (.collapsibleRow lim0) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+            none none false [box1, box2, tNode]
+        specs := [⟨10, 0, "CR", lim0, none⟩, ⟨11, 10, "B", b1, none⟩,
+                  ⟨12, 10, "B", b2, none⟩, ⟨13, 10, "T", 20, some 10⟩]
+      else
+        initTree :=
+          .node 10 (.collapsibleRow lim0) none true ⟨.visible, none⟩ ⟨.visible, none⟩ ⟨.visible, none⟩
+            none none false [box1, tNode]
+        specs := [⟨10, 0, "CR", lim0, none⟩, ⟨11, 10, "B", b1, none⟩,
+                  ⟨13, 10, "T", 20, some 10⟩]
+      resizeTargetId := 10
+
+    let nFrames ← gPick #[2, 3]
+    let mut st : GTree.GFrameState :=
+      { tree := initTree
+        rootNeedsMeasure := true
+        needsRepaintFlag := true
+        repaintNext := false
+        relayoutCount := 0 }
+    let mut curLim := lim0
+    let mut frameSpecs : List String := []
+    let mut frameExps : List String := []
+
+    for fi in List.range nFrames do
+      let newLim ←
+        if fi == 0 then pure lim0
+        else if family == "FBT" then gPick fitLimits
+        else if family == "CRT" then gPick crLimits
+        else pure 240
+      let mut vAssigns : List (Nat × Visibility) := []
+      for vid in visVars do
+        let v ←
+          if (family == "CCW" || family == "GAT") && fi == 0 && vid == 10 then
+            if (idx % 3) != 2 then pure Visibility.gone else gPick visPool
+          else if (family == "CCW" || family == "GAT") && fi == 1 && vid == 10 then
+            gPick #[.visible, .visible, .gone, .invisible]
+          else if (family == "FBT" || family == "CRT") && fi == 0 then
+            gPick #[.visible, .visible, .visible, .gone]
+          else
+            gPick visPool
+        vAssigns := vAssigns ++ [(vid, v)]
+      let mut tAssigns : List (Nat × Nat) := []
+      for tid in valVars do
+        let w ←
+          if family == "FBT" then gPick fitTextWidths
+          else if family == "CRT" then gPick crTextWidths
+          else gPick textWidths
+        tAssigns := tAssigns ++ [(tid, w)]
+      let vσ := fqStoreFromList vAssigns
+      let valσ := pvValStoreFromList tAssigns
+      if fi > 0 && newLim != curLim then
+        st := { st with
+          tree := GTree.setLimit resizeTargetId newLim st.tree
+          rootNeedsMeasure := true
+          needsRepaintFlag := true }
+        curLim := newLim
+      -- Settling frames (3) + 2 idle frames; assert universal quiescence in the generator itself.
+      let st1 := GTree.paintFrameG GTree.storeWriteFixed GTree.invFixed vσ valσ st
+      let st2 := GTree.paintFrameG GTree.storeWriteFixed GTree.invFixed vσ valσ st1
+      let st3 := GTree.paintFrameG GTree.storeWriteFixed GTree.invFixed vσ valσ st2
+      let st4 := GTree.paintFrameG GTree.storeWriteFixed GTree.invFixed vσ valσ st3
+      let st5 := GTree.paintFrameG GTree.storeWriteFixed GTree.invFixed vσ valσ st4
+      if st4.repaintNext || st5.repaintNext || st4.relayoutCount != st3.relayoutCount ||
+          st5.relayoutCount != st3.relayoutCount then
+        panic! s!"PAINT_VAR_QUIESCENCE failed to quiesce on vector {idx} frame {fi}"
+      let eff4 := GTree.effectiveVisList .visible st4.tree
+      let eff5 := GTree.effectiveVisList .visible st5.tree
+      let mw4 := GTree.coreTextMeasuredList st4.tree
+      let mw5 := GTree.coreTextMeasuredList st5.tree
+      if eff4 != eff5 || mw4 != mw5 then
+        panic! s!"PAINT_VAR_QUIESCENCE state drifted on vector {idx} frame {fi}"
+      st := st4
+
+      let visStr := String.intercalate "," (vAssigns.map fun (vid, v) => s!"{vid}={fmtVis v}")
+      let valStr := String.intercalate "," (tAssigns.map fun (tid, w) => s!"{tid}={w}")
+      frameSpecs := frameSpecs ++ [s!"{curLim}@{visStr}@{valStr}"]
+      let effStr := String.intercalate "," (eff4.map fun (nid, v) => s!"{nid}:{fmtVis v}")
+      let mwStr := String.intercalate "," (mw4.map fun (nid, mw) => s!"{nid}:{fmtOptNat mw}")
+      frameExps := frameExps ++ [s!"{effStr}@{mwStr}"]
+
+    let nodeSpecStr := String.intercalate ";" (specs.map fun n =>
+      let vv := match n.visVar with | some v => s!"{v}" | none => "-"
+      s!"{n.id},{n.parent},{n.kind},{n.param},{vv}")
+    let spec := s!"{family}|{nodeSpecStr}|{String.intercalate "/" frameSpecs}"
+    let exp := String.intercalate "/" frameExps
+    out := out ++ [(s!"paint_var_{family.toLower}_{idx}", spec, exp)]
+  pure out
+
 def main : IO Unit := do
   let seed : Rng := ⟨20260606⟩
-  let ((mods, lins, cfbs, anims, hits, dens, nests, boxes, flows, draws, scrolls, states, nColls, mfTrees, cVis, visHier, deepColl, intrs, fpms, incs), _) :=
+  let ((mods, lins, cfbs, anims, hits, dens, nests, boxes, flows, draws, scrolls, states, nColls, mfTrees, cVis, visHier, deepColl, intrs, fpms, incs, fqs, pvs), _) :=
     (do
       let m ← genModChainVectors
       let l ← genLinearVectors
@@ -1995,12 +2378,14 @@ def main : IO Unit := do
       let iv ← genIntrinsicVectors
       let fp ← genFillParentMaxVectors
       let inc ← genIncrementalVectors
-      pure (m, l, c, a, h, d, n, b, f, dr, sc, st, nc, mf, cv, vh, dc, iv, fp, inc)).run seed
+      let fq ← genFrameQuiescenceVectors
+      let pv ← genPaintVarQuiescenceVectors
+      pure (m, l, c, a, h, d, n, b, f, dr, sc, st, nc, mf, cv, vh, dc, iv, fp, inc, fq, pv)).run seed
   let total :=
     mods.length + lins.length + cfbs.length + anims.length + hits.length + dens.length +
     nests.length + boxes.length + flows.length + draws.length + scrolls.length + states.length +
     nColls.length + mfTrees.length + cVis.length + visHier.length + deepColl.length +
-    intrs.length + fpms.length + incs.length
+    intrs.length + fpms.length + incs.length + fqs.length + pvs.length
   IO.println s!"// GENERATED BY LeanCompositionalTestGen.lean ({total} IdealSpec vectors)"
   let emit (tag : String) (vs : List (String × String × String)) : IO Unit := do
     IO.println s!"BEGIN {tag} {vs.length}"
@@ -2027,3 +2412,5 @@ def main : IO Unit := do
   emit "INTRINSIC" intrs
   emit "FILL_PARENT_MAX" fpms
   emit "INCREMENTAL_RELAYOUT" incs
+  emit "FRAME_QUIESCENCE" fqs
+  emit "PAINT_VAR_QUIESCENCE" pvs

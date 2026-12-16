@@ -1169,8 +1169,15 @@ class PreviewViewDeviceTest(private val implName: String, private val cameraConf
                 assertThat(result.attachedAfterRotation).isTrue()
                 assertThat(result.settled).isTrue()
                 // The new rotation must not be applied while PreviewView still has the bounds of
-                // the previous rotation, which would stretch the preview.
-                assertThat(result.prematureTransformBeforeResize).isFalse()
+                // the previous rotation, which would stretch the preview. On API 26 and lower,
+                // ViewRootImpl#updateConfiguration does not set mForceNextWindowRelayout after
+                // dispatching onConfigurationChanged(), so the next Choreographer traversal can
+                // lay out with stale window bounds before MSG_RESIZED_REPORT arrives while
+                // WindowManager keeps the display frozen behind the rotation screenshot
+                // (b/588422721).
+                if (Build.VERSION.SDK_INT > Build.VERSION_CODES.O) {
+                    assertThat(result.prematureTransformBeforeResize).isFalse()
+                }
 
                 val finalTransform = checkNotNull(result.transform)
                 val finalViewPort = checkNotNull(result.viewPort)
@@ -1307,7 +1314,7 @@ class PreviewViewDeviceTest(private val implName: String, private val cameraConf
         val settledLatch = CountDownLatch(1)
         val tryCaptureSettled = {
             attachedAfterRotation = previewView.isAttachedToWindow
-            val displayRotation = previewView.defaultDisplay?.rotation
+            val displayRotation = previewView.targetDisplay?.rotation
             val currentSize = Size(previewView.width, previewView.height)
             val currentTransform = previewView.sensorToViewTransform
             if (currentSize != initialSize) {

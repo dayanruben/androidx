@@ -30,7 +30,10 @@
     - `RemoteLayout.Animation`  — `EasingFn` (`bounceEasing`, `overshootEasing`), `Track`,
                                   `PresenceTrack`, `IdealComponent`, `StateLayoutDriver`, `IdealTree`
     - `RemoteLayout.Incremental` — dynamic partial relayout protocol (`mNeedsMeasure`, cache
-                                  guard, dirty-boundary queue, escalation) and producer ordering
+                                  guard, dirty-boundary queue, escalation), producer ordering,
+                                  frame-loop visibility quiescence (`VTree.paintFrame`), and
+                                  post-layout paint-phase `VariableSupport` / stably-`GONE`
+                                  invalidation quiescence (`GTree.paintFrameG`)
 -/
 import RemoteLayout.Arith
 import RemoteLayout.Types

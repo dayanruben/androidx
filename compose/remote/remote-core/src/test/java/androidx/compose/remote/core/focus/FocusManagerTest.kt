@@ -29,6 +29,7 @@ import androidx.compose.remote.core.operations.layout.PropertyKeys
 import androidx.compose.remote.core.operations.layout.managers.BoxLayout
 import androidx.compose.remote.core.operations.layout.managers.ColumnLayout
 import androidx.compose.remote.core.operations.layout.managers.RowLayout
+import androidx.compose.remote.core.operations.layout.modifiers.FocusActionOperation.FocusDirection
 import androidx.compose.remote.core.operations.utilities.IntegerExpressionEvaluator
 import androidx.compose.remote.core.testing.HeadlessRemoteContext
 import androidx.compose.remote.core.testing.SoftwareRasterPaintContext
@@ -63,7 +64,7 @@ class FocusManagerTest {
                     /* bundleId = */ 1,
                     /* parentBundleId = */ 0,
                     /* propertyIds = */ intArrayOf(PropertyKeys.FOCUSED),
-                    /* values = */ intArrayOf(FocusManager.FOCUSED_TRUE),
+                    /* values = */ intArrayOf(FocusManager.FOCUSED_FALSE),
                 )
                 addContentStart()
                 addPropertyBundleLookupOperation(lookup1, PropertyKeys.FOCUSED, 0)
@@ -131,12 +132,21 @@ class FocusManagerTest {
 
         val focusManager = doc.focusManager
         assertThat(focusManager.hasFocusableComponents()).isTrue()
+        assertThat(focusManager.hasFocusedComponent(context)).isFalse()
+        assertThat(context.getInteger(lookup1)).isEqualTo(0)
+        assertThat(context.getInteger(lookup2)).isEqualTo(0)
+        assertThat(context.getInteger(lookup3)).isEqualTo(0)
+        assertThat(context.getInteger(indicatorExpr2)).isEqualTo(0)
+
+        // 1st TAB: unfocused -> Box 2
+        assertThat(focusManager.moveFocus(context)).isTrue()
+        doc.paint(context, Theme.UNSPECIFIED)
         assertThat(context.getInteger(lookup1)).isEqualTo(1)
         assertThat(context.getInteger(lookup2)).isEqualTo(0)
         assertThat(context.getInteger(lookup3)).isEqualTo(0)
         assertThat(context.getInteger(indicatorExpr2)).isEqualTo(0)
 
-        // 1st TAB: Box 2 -> Box 4
+        // 2nd TAB: Box 2 -> Box 4
         assertThat(focusManager.moveFocus(context)).isTrue()
         doc.paint(context, Theme.UNSPECIFIED)
         assertThat(context.getInteger(lookup1)).isEqualTo(0)
@@ -144,7 +154,7 @@ class FocusManagerTest {
         assertThat(context.getInteger(lookup3)).isEqualTo(0)
         assertThat(context.getInteger(indicatorExpr2)).isEqualTo(100)
 
-        // 2nd TAB: Box 4 -> Box 5
+        // 3rd TAB: Box 4 -> Box 5
         assertThat(focusManager.moveFocus(context)).isTrue()
         doc.paint(context, Theme.UNSPECIFIED)
         assertThat(context.getInteger(lookup1)).isEqualTo(0)
@@ -152,7 +162,7 @@ class FocusManagerTest {
         assertThat(context.getInteger(lookup3)).isEqualTo(1)
         assertThat(context.getInteger(indicatorExpr2)).isEqualTo(0)
 
-        // 3rd TAB: Box 5 -> wraps around to Box 2
+        // 4th TAB: Box 5 -> wraps around to Box 2
         assertThat(focusManager.moveFocus(context)).isTrue()
         doc.paint(context, Theme.UNSPECIFIED)
         assertThat(context.getInteger(lookup1)).isEqualTo(1)
@@ -188,7 +198,7 @@ class FocusManagerTest {
                             1,
                             0,
                             intArrayOf(PropertyKeys.FOCUSED),
-                            intArrayOf(FocusManager.FOCUSED_TRUE),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
                         ),
                     BoxLayout.START,
                     BoxLayout.TOP,
@@ -247,11 +257,17 @@ class FocusManagerTest {
         doc.initializeContext(context)
         doc.paint(context, Theme.UNSPECIFIED)
 
+        val focusManager = doc.focusManager
+        assertThat(context.getInteger(box1SelfLookup)).isEqualTo(0)
+        assertThat(context.getInteger(box1ExternalLookup)).isEqualTo(0)
+        assertThat(context.getInteger(box2SelfLookup)).isEqualTo(0)
+
+        assertThat(focusManager.moveFocus(context)).isTrue()
+        doc.paint(context, Theme.UNSPECIFIED)
         assertThat(context.getInteger(box1SelfLookup)).isEqualTo(1)
         assertThat(context.getInteger(box1ExternalLookup)).isEqualTo(1)
         assertThat(context.getInteger(box2SelfLookup)).isEqualTo(0)
 
-        val focusManager = doc.focusManager
         assertThat(focusManager.moveFocus(context)).isTrue()
 
         // Subsequent paint runs PropertyBundleLookupOperation.apply again; overrides must survive.
@@ -275,7 +291,7 @@ class FocusManagerTest {
                     1,
                     0,
                     intArrayOf(PropertyKeys.FOCUSED),
-                    intArrayOf(FocusManager.FOCUSED_TRUE),
+                    intArrayOf(FocusManager.FOCUSED_FALSE),
                 )
                 addContentStart()
                 addContainerEnd()
@@ -305,6 +321,9 @@ class FocusManagerTest {
 
         val focusManager = doc.focusManager
         val bounds = FloatArray(4)
+        assertThat(focusManager.getFocusedBounds(context, bounds)).isFalse()
+
+        assertThat(focusManager.moveFocus(context)).isTrue()
         assertThat(focusManager.getFocusedBounds(context, bounds)).isTrue()
         assertThat(bounds[1]).isEqualTo(0f)
 
@@ -411,7 +430,7 @@ class FocusManagerTest {
         val focusManager = doc.focusManager
         assertThat(focusManager.hasFocusableComponents()).isFalse()
         assertThat(focusManager.moveFocus(context)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isFalse()
     }
 
     @Test
@@ -450,13 +469,13 @@ class FocusManagerTest {
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // 0 -> wraps to 3 -> 2 -> 1 -> 0
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
@@ -467,7 +486,7 @@ class FocusManagerTest {
             createGridDocument(context, rows = 2, cols = 2, initialFocusedIndex = -1)
         val focusManager = doc.focusManager
 
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
     }
 
@@ -481,7 +500,7 @@ class FocusManagerTest {
         assertThat(focusManager.hasFocusedComponent(context)).isFalse()
         assertThat(focusManager.clearFocus(context)).isFalse()
 
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_NEXT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT)).isTrue()
         assertThat(focusManager.hasFocusedComponent(context)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
@@ -504,9 +523,7 @@ class FocusManagerTest {
         val focusManager = doc.focusManager
 
         // Entering when nothing is focused selects first (FOCUS_NEXT).
-        assertThat(
-                focusManager.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false)
-            )
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false))
             .isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
@@ -514,7 +531,7 @@ class FocusManagerTest {
         assertThat(
                 focusManager.moveFocus(
                     context,
-                    FocusManager.FOCUS_PREVIOUS,
+                    FocusDirection.PREVIOUS,
                     /* wrapAround= */ false,
                 )
             )
@@ -522,14 +539,10 @@ class FocusManagerTest {
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // FOCUS_NEXT advances 0 -> 1, then returns false at last component without wrapping.
-        assertThat(
-                focusManager.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false)
-            )
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false))
             .isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(
-                focusManager.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false)
-            )
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false))
             .isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
     }
@@ -551,11 +564,11 @@ class FocusManagerTest {
         assertThat(focusManager.hasFocusedComponent(context)).isFalse()
         assertThat(focusManager.getFocusedBounds(context, FloatArray(4))).isFalse()
         assertThat(focusManager.moveFocus(context)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_DOWN)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.PREVIOUS)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.DOWN)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isFalse()
         assertThat(focusManager.clearFocus(context)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
@@ -676,36 +689,36 @@ class FocusManagerTest {
         // [0] [1]
         // [2] [3]
         // [4] [5]
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_LEFT)).isFalse()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_UP)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.LEFT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.UP)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // 0 -> right -> 1 (then stops at right edge)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
 
         // 1 -> down -> 3 -> down -> 5 (then stops at bottom edge)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 5)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_DOWN)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.DOWN)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 5)
 
         // 5 -> left -> 4 (then stops at left edge)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 4)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_LEFT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.LEFT)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 4)
 
         // 4 -> up -> 2 -> up -> 0 (then stops at top edge)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_UP)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.UP)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
@@ -718,19 +731,19 @@ class FocusManagerTest {
 
         // Default directional entry without sourceBounds selects top-left (right/down) or
         // bottom-right (left/up).
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
         assertThat(focusManager.clearFocus(context)).isTrue()
 
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
         assertThat(focusManager.clearFocus(context)).isTrue()
 
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
         assertThat(focusManager.clearFocus(context)).isTrue()
 
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
         assertThat(focusManager.clearFocus(context)).isTrue()
 
@@ -738,7 +751,7 @@ class FocusManagerTest {
         assertThat(
                 focusManager.moveFocus(
                     context,
-                    FocusManager.FOCUS_UP,
+                    FocusDirection.UP,
                     floatArrayOf(20f, 350f, 180f, 400f),
                 )
             )
@@ -749,7 +762,7 @@ class FocusManagerTest {
         assertThat(
                 focusManager.moveFocus(
                     context,
-                    FocusManager.FOCUS_DOWN,
+                    FocusDirection.DOWN,
                     floatArrayOf(220f, -50f, 380f, 0f),
                 )
             )
@@ -760,7 +773,7 @@ class FocusManagerTest {
         assertThat(
                 focusManager.moveFocus(
                     context,
-                    FocusManager.FOCUS_LEFT,
+                    FocusDirection.LEFT,
                     floatArrayOf(400f, 20f, 450f, 120f),
                 )
             )
@@ -771,7 +784,7 @@ class FocusManagerTest {
         assertThat(
                 focusManager.moveFocus(
                     context,
-                    FocusManager.FOCUS_RIGHT,
+                    FocusDirection.RIGHT,
                     floatArrayOf(-50f, 136f, 0f, 236f),
                 )
             )
@@ -808,7 +821,7 @@ class FocusManagerTest {
                     2,
                     0,
                     intArrayOf(PropertyKeys.FOCUSED),
-                    intArrayOf(FocusManager.FOCUSED_TRUE),
+                    intArrayOf(FocusManager.FOCUSED_FALSE),
                 )
                 addContentStart()
                 addPropertyBundleLookupOperation(lookupBottomLeft, PropertyKeys.FOCUSED, 0)
@@ -842,7 +855,8 @@ class FocusManagerTest {
         setBounds(doc.getComponent(4)!!, 260f, 120f, 100f, 100f)
 
         val focusManager = doc.focusManager
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.requestFocus(context, 3)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertThat(context.getInteger(lookupTopRight)).isEqualTo(0)
         assertThat(context.getInteger(lookupBottomLeft)).isEqualTo(0)
         assertThat(context.getInteger(lookupBottomFarRight)).isEqualTo(1)
@@ -865,7 +879,7 @@ class FocusManagerTest {
                     1,
                     0,
                     intArrayOf(PropertyKeys.FOCUSED),
-                    intArrayOf(FocusManager.FOCUSED_TRUE),
+                    intArrayOf(FocusManager.FOCUSED_FALSE),
                 )
                 addContentStart()
                 addPropertyBundleLookupOperation(lookupTop, PropertyKeys.FOCUSED, 0)
@@ -911,7 +925,8 @@ class FocusManagerTest {
         setBounds(doc.getComponent(4)!!, 120f, 300f, 100f, 100f)
 
         val focusManager = doc.focusManager
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(focusManager.requestFocus(context, 2)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertThat(context.getInteger(lookupTop)).isEqualTo(0)
         assertThat(context.getInteger(lookupNearOffBeam)).isEqualTo(1)
         assertThat(context.getInteger(lookupFarInBeam)).isEqualTo(0)
@@ -1044,45 +1059,45 @@ class FocusManagerTest {
         val focusManager = doc.focusManager
 
         // Unfocused: EXIT returns false; ENTER focuses top-left top-level container (Outer1).
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = -1)
 
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // 2D RIGHT from Outer1 moves to sibling Outer2, NOT into Child1A/Child1B.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
 
         // 2D LEFT from Outer2 moves back to sibling Outer1, NOT into Child1B.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // EXIT on top-level Outer1 returns false and preserves focus.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // ENTER enters Outer1 -> focuses top-left direct child (Child1A).
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
 
         // ENTER on leaf Child1A returns false and preserves focus.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
 
         // 2D RIGHT inside Outer1 moves Child1A -> sibling Child1B.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
 
         // 2D RIGHT from Child1B has no sibling inside Outer1, so steps up and moves to Outer2.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
 
         // Move back to Outer1 -> ENTER Child1A -> EXIT back to Outer1.
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
@@ -1114,7 +1129,7 @@ class FocusManagerTest {
                         1,
                         0,
                         intArrayOf(PropertyKeys.FOCUSED),
-                        intArrayOf(FocusManager.FOCUSED_TRUE),
+                        intArrayOf(FocusManager.FOCUSED_FALSE),
                     ),
                 BoxLayout.START,
                 BoxLayout.TOP,
@@ -1205,29 +1220,30 @@ class FocusManagerTest {
         doc.paint(context, Theme.UNSPECIFIED)
 
         val focusManager = doc.focusManager
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // Step down Level1 -> Level2 -> Level3 -> LeafA
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_ENTER)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.ENTER)).isFalse()
 
         // Navigate LeafA -> LeafB with RIGHT
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 4)
 
         // Step out LeafB -> Level3 -> Level2 -> Level1, then stop at Level1
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isTrue()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
-        assertThat(focusManager.moveFocus(context, FocusManager.FOCUS_EXIT)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.EXIT)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
@@ -1260,10 +1276,8 @@ class FocusManagerTest {
         val disabledCtx = HeadlessRemoteContext()
         val disabledDoc = initAndPaintDoc(disabledOnlyWriter, disabledCtx, profileMask, 200, 100)
         assertThat(disabledDoc.focusManager.hasFocusableComponents()).isFalse()
-        assertThat(disabledDoc.focusManager.moveFocus(disabledCtx, FocusManager.FOCUS_NEXT))
-            .isFalse()
-        assertThat(disabledDoc.focusManager.moveFocus(disabledCtx, FocusManager.FOCUS_RIGHT))
-            .isFalse()
+        assertThat(disabledDoc.focusManager.moveFocus(disabledCtx, FocusDirection.NEXT)).isFalse()
+        assertThat(disabledDoc.focusManager.moveFocus(disabledCtx, FocusDirection.RIGHT)).isFalse()
 
         // Row with [Box 0 (default), Box 1 (CAN_FOCUS = 0), Box 2 (CAN_FOCUS = 1)].
         val writer =
@@ -1287,7 +1301,7 @@ class FocusManagerTest {
                             1,
                             0,
                             intArrayOf(PropertyKeys.FOCUSED),
-                            intArrayOf(FocusManager.FOCUSED_TRUE),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
                         ),
                     BoxLayout.START,
                     BoxLayout.TOP,
@@ -1328,21 +1342,20 @@ class FocusManagerTest {
         val doc = initAndPaintDoc(writer, context, profileMask, 320, 120)
         val fm = doc.focusManager
         assertThat(fm.hasFocusableComponents()).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // 1D skips disabled Box 1.
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false))
-            .isFalse()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_PREVIOUS, /* wrapAround= */ false))
-            .isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS, /* wrapAround= */ false)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // 2D skips disabled Box 1.
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
@@ -1465,30 +1478,28 @@ class FocusManagerTest {
 
         // 1D skips all focus groups and empty group: 0 -> 1 -> 2 -> 3
         for (expected in 0..3) {
-            assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false))
-                .isTrue()
+            assertThat(fm.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false)).isTrue()
             assertFocusedOnly(context, lookups, expectedIndex = expected)
         }
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ false))
-            .isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ false)).isFalse()
 
         // 1D backward: 3 -> 2 -> 1 -> 0
         for (expected in 2 downTo 0) {
-            assertThat(fm.moveFocus(context, FocusManager.FOCUS_PREVIOUS, /* wrapAround= */ false))
+            assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS, /* wrapAround= */ false))
                 .isTrue()
             assertFocusedOnly(context, lookups, expectedIndex = expected)
         }
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_PREVIOUS, /* wrapAround= */ false))
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS, /* wrapAround= */ false))
             .isFalse()
 
         // 2D scopes inside LeftGroup, crosses into RightGroup at matching vertical level.
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // Nested: Outer (canFocus=1) -> DeactivatedMiddle (canFocus=0) -> [InnerA, InnerB]
@@ -1508,7 +1519,7 @@ class FocusManagerTest {
                         1,
                         0,
                         intArrayOf(PropertyKeys.FOCUSED),
-                        intArrayOf(FocusManager.FOCUSED_TRUE),
+                        intArrayOf(FocusManager.FOCUSED_FALSE),
                     ),
                 BoxLayout.START,
                 BoxLayout.TOP,
@@ -1560,14 +1571,16 @@ class FocusManagerTest {
         val nestedCtx = HeadlessRemoteContext()
         val nestedDoc = initAndPaintDoc(nestedWriter, nestedCtx, profileMask, 240, 240)
         val nestedFm = nestedDoc.focusManager
+        assertThat(nestedFm.moveFocus(nestedCtx, FocusDirection.NEXT)).isTrue()
+        assertFocusedOnly(nestedCtx, nestedLookups, expectedIndex = 0)
 
         // ENTER skips deactivated middle group -> focuses InnerA.
-        assertThat(nestedFm.moveFocus(nestedCtx, FocusManager.FOCUS_ENTER)).isTrue()
+        assertThat(nestedFm.moveFocus(nestedCtx, FocusDirection.ENTER)).isTrue()
         assertFocusedOnly(nestedCtx, nestedLookups, expectedIndex = 1)
-        assertThat(nestedFm.moveFocus(nestedCtx, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(nestedFm.moveFocus(nestedCtx, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(nestedCtx, nestedLookups, expectedIndex = 2)
         // EXIT skips deactivated middle group -> focuses Outer.
-        assertThat(nestedFm.moveFocus(nestedCtx, FocusManager.FOCUS_EXIT)).isTrue()
+        assertThat(nestedFm.moveFocus(nestedCtx, FocusDirection.EXIT)).isTrue()
         assertFocusedOnly(nestedCtx, nestedLookups, expectedIndex = 0)
     }
 
@@ -1609,7 +1622,7 @@ class FocusManagerTest {
                                     PropertyKeys.FOCUS_RIGHT_ID,
                                     PropertyKeys.FOCUS_DOWN_ID,
                                 ),
-                                intArrayOf(FocusManager.FOCUSED_TRUE, 30, 40, 20),
+                                intArrayOf(FocusManager.FOCUSED_FALSE, 30, 40, 20),
                             ),
                         BoxLayout.START,
                         BoxLayout.TOP,
@@ -1677,23 +1690,24 @@ class FocusManagerTest {
         val context = HeadlessRemoteContext()
         val doc = initAndPaintDoc(writer, context, profileMask, 300, 300)
         val fm = doc.focusManager
+        assertThat(fm.requestFocus(context, 10)).isTrue()
 
         // 1D overrides: 10 --next--> 30 --next--> 20 --previous--> 10
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_PREVIOUS)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         // 2D overrides: 10 --right--> 40 --left--> 10 --down--> 20 --up--> 30
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 3)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
     }
 
@@ -1727,7 +1741,7 @@ class FocusManagerTest {
                                 PropertyKeys.FOCUS_RIGHT_ID,
                                 PropertyKeys.FOCUS_LEFT_ID,
                             ),
-                            intArrayOf(FocusManager.FOCUSED_TRUE, 200, 200),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, 200, 200),
                         ),
                     BoxLayout.START,
                     BoxLayout.TOP,
@@ -1782,15 +1796,16 @@ class FocusManagerTest {
         val context = HeadlessRemoteContext()
         val doc = initAndPaintDoc(writer, context, profileMask, 320, 200)
         val fm = doc.focusManager
+        assertThat(fm.requestFocus(context, 10)).isTrue()
 
         // Entering Group via FOCUS_RIGHT picks leftmost child (index 1).
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
 
         // Return to Source via FOCUS_UP_ID = 10, then enter Group via FOCUS_LEFT -> rightmost (2).
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 2)
     }
 
@@ -1825,7 +1840,7 @@ class FocusManagerTest {
                                 PropertyKeys.FOCUS_LEFT_ID,
                                 PropertyKeys.FOCUS_DOWN_ID,
                             ),
-                            intArrayOf(FocusManager.FOCUSED_TRUE, 999, 999, 20, 30),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, 999, 999, 20, 30),
                         ),
                     BoxLayout.START,
                     BoxLayout.TOP,
@@ -1892,19 +1907,20 @@ class FocusManagerTest {
         val doc = initAndPaintDoc(writer, context, profileMask, 320, 240)
         doc.getComponent(29)!!.mScheduledVisibility = Component.Visibility.GONE
         val fm = doc.focusManager
+        assertThat(fm.requestFocus(context, 10)).isTrue()
 
         // Missing ID returns false without falling back to neighbor or wrapping.
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT, /* wrapAround= */ true)).isFalse()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ true)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isFalse()
         // Disabled leaf returns false.
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isFalse()
         // Target under GONE ancestor returns false.
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_DOWN)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
     @Test
-    fun `disabled component with initial FOCUSED 1 is not reported focused and gets cleared`() {
+    fun `disabled component is skipped and not reported focused`() {
         val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
         val writer =
             RemoteComposeWriter(
@@ -1923,7 +1939,7 @@ class FocusManagerTest {
                             1,
                             0,
                             intArrayOf(PropertyKeys.FOCUSED, PropertyKeys.CAN_FOCUS),
-                            intArrayOf(FocusManager.FOCUSED_TRUE, FocusManager.CAN_FOCUS_FALSE),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, FocusManager.CAN_FOCUS_FALSE),
                         ),
                     BoxLayout.START,
                     BoxLayout.TOP,
@@ -1951,7 +1967,7 @@ class FocusManagerTest {
         val fm = doc.focusManager
 
         assertThat(fm.hasFocusedComponent(context)).isFalse()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_NEXT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
     }
 
@@ -2036,19 +2052,19 @@ class FocusManagerTest {
         val doc = initAndPaintDoc(writer, context, profileMask, 240, 220)
         val fm = doc.focusManager
 
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         assertThat(fm.clearFocus(context)).isTrue()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_DOWN)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
 
         assertThat(fm.clearFocus(context)).isTrue()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
 
         assertThat(fm.clearFocus(context)).isTrue()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_UP)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isTrue()
         assertFocusedOnly(context, lookups, expectedIndex = 1)
     }
 
@@ -2142,12 +2158,12 @@ class FocusManagerTest {
             TwoDimensionalFocusSearch.findChildForFocusEnter(
                 context,
                 outer,
-                FocusManager.FOCUS_LEFT,
+                FocusDirection.LEFT,
             )
         assertThat(enteredLeft).isSameInstanceAs(doc.getComponent(21))
 
         val enteredUp =
-            TwoDimensionalFocusSearch.findChildForFocusEnter(context, outer, FocusManager.FOCUS_UP)
+            TwoDimensionalFocusSearch.findChildForFocusEnter(context, outer, FocusDirection.UP)
         assertThat(enteredUp).isSameInstanceAs(doc.getComponent(21))
     }
 
@@ -2178,7 +2194,7 @@ class FocusManagerTest {
                         PropertyKeys.FOCUS_UP_ID,
                         PropertyKeys.FOCUS_DOWN_ID,
                     ),
-                    intArrayOf(FocusManager.FOCUSED_TRUE, 77, -1, 60, 30),
+                    intArrayOf(FocusManager.FOCUSED_FALSE, 77, -1, 60, 30),
                 )
                 addContentStart()
                 addPropertyBundleLookupOperation(
@@ -2260,11 +2276,12 @@ class FocusManagerTest {
 
         val lookups = intArrayOf(lookupSource, lookupAnim, lookupPlainChild, lookupStale)
         val fm = doc.focusManager
+        assertThat(fm.requestFocus(context, 10)).isTrue()
 
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_RIGHT)).isFalse()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_LEFT)).isFalse()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_UP)).isFalse()
-        assertThat(fm.moveFocus(context, FocusManager.FOCUS_DOWN)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isFalse()
         assertFocusedOnly(context, lookups, expectedIndex = 0)
     }
 
@@ -2286,7 +2303,7 @@ class FocusManagerTest {
                     2,
                     0,
                     intArrayOf(PropertyKeys.FOCUSED),
-                    intArrayOf(FocusManager.FOCUSED_TRUE),
+                    intArrayOf(FocusManager.FOCUSED_FALSE),
                 )
                 addContentStart()
                 addPropertyBundleLookupOperation(
@@ -2307,12 +2324,13 @@ class FocusManagerTest {
         setBounds(doc.getComponent(10)!!, 100f, 0f, 50f, 50f)
 
         val fm = doc.focusManager
+        assertThat(fm.requestFocus(context, 10)).isTrue()
         // sourceBounds is strictly to the left of the focused box; a redundant second pass over
         // root without excluding the focused box would incorrectly re-select it and return true.
         assertThat(
                 fm.moveFocus(
                     context,
-                    FocusManager.FOCUS_RIGHT,
+                    FocusDirection.RIGHT,
                     floatArrayOf(0f, 0f, 50f, 50f),
                 )
             )
@@ -2381,12 +2399,6 @@ class FocusManagerTest {
                     ) {
                         for (c in 0 until cols) {
                             val index = itemIndex++
-                            val initial =
-                                if (index == initialFocusedIndex) {
-                                    FocusManager.FOCUSED_TRUE
-                                } else {
-                                    FocusManager.FOCUSED_FALSE
-                                }
                             writer.box(
                                 RecordingModifier()
                                     .componentId(100 + index)
@@ -2396,7 +2408,7 @@ class FocusManagerTest {
                                         index + 1,
                                         0,
                                         intArrayOf(PropertyKeys.FOCUSED),
-                                        intArrayOf(initial),
+                                        intArrayOf(FocusManager.FOCUSED_FALSE),
                                     ),
                                 BoxLayout.START,
                                 BoxLayout.TOP,
@@ -2430,7 +2442,1881 @@ class FocusManagerTest {
         context.mHeight = 600f
         doc.initializeContext(context)
         doc.paint(context, Theme.UNSPECIFIED)
+        if (initialFocusedIndex >= 0) {
+            assertThat(doc.focusManager.requestFocus(context, 100 + initialFocusedIndex)).isTrue()
+            doc.paint(context, Theme.UNSPECIFIED)
+        }
         return doc to lookups
+    }
+
+    @Test
+    fun `focusDirection constants match wire format values and helpers`() {
+        assertThat(FocusDirection.NEXT).isEqualTo(0)
+        assertThat(FocusDirection.PREVIOUS).isEqualTo(1)
+        assertThat(FocusDirection.DOWN).isEqualTo(2)
+        assertThat(FocusDirection.LEFT).isEqualTo(3)
+        assertThat(FocusDirection.RIGHT).isEqualTo(4)
+        assertThat(FocusDirection.UP).isEqualTo(5)
+        assertThat(FocusDirection.ENTER).isEqualTo(6)
+        assertThat(FocusDirection.EXIT).isEqualTo(7)
+
+        for (dir in 0..7) {
+            assertThat(FocusDirection.isValid(dir)).isTrue()
+        }
+        assertThat(FocusDirection.isValid(-1)).isFalse()
+        assertThat(FocusDirection.isValid(8)).isFalse()
+
+        assertThat(FocusDirection.isOneDimensional(FocusDirection.NEXT)).isTrue()
+        assertThat(FocusDirection.isOneDimensional(FocusDirection.PREVIOUS)).isTrue()
+        assertThat(FocusDirection.isOneDimensional(FocusDirection.DOWN)).isFalse()
+
+        assertThat(FocusDirection.isTwoDimensional(FocusDirection.DOWN)).isTrue()
+        assertThat(FocusDirection.isTwoDimensional(FocusDirection.LEFT)).isTrue()
+        assertThat(FocusDirection.isTwoDimensional(FocusDirection.RIGHT)).isTrue()
+        assertThat(FocusDirection.isTwoDimensional(FocusDirection.UP)).isTrue()
+        assertThat(FocusDirection.isTwoDimensional(FocusDirection.ENTER)).isFalse()
+
+        assertThat(FocusDirection.toString(FocusDirection.NEXT)).isEqualTo("Next")
+        assertThat(FocusDirection.toString(FocusDirection.PREVIOUS)).isEqualTo("Previous")
+        assertThat(FocusDirection.toString(FocusDirection.DOWN)).isEqualTo("Down")
+        assertThat(FocusDirection.toString(FocusDirection.LEFT)).isEqualTo("Left")
+        assertThat(FocusDirection.toString(FocusDirection.RIGHT)).isEqualTo("Right")
+        assertThat(FocusDirection.toString(FocusDirection.UP)).isEqualTo("Up")
+        assertThat(FocusDirection.toString(FocusDirection.ENTER)).isEqualTo("Enter")
+        assertThat(FocusDirection.toString(FocusDirection.EXIT)).isEqualTo("Exit")
+        assertThat(FocusDirection.toString(99)).isEqualTo("Invalid(99)")
+    }
+
+    @Test
+    fun `requestFocus focuses target component directly and clears previous`() {
+        val context = HeadlessRemoteContext()
+        val (doc, lookups) =
+            createGridDocument(context, rows = 2, cols = 2, initialFocusedIndex = 0)
+        val focusManager = doc.focusManager
+
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        assertThat(focusManager.requestFocus(context, 102)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        assertThat(focusManager.requestFocus(context, 103, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+
+        // Requesting focus on the already-focused target succeeds and preserves state.
+        assertThat(focusManager.requestFocus(context, 103)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+
+        // Missing ID or invalid direction returns false without modifying focus.
+        assertThat(focusManager.requestFocus(context, 999)).isFalse()
+        assertThat(focusManager.requestFocus(context, -1)).isFalse()
+        assertThat(focusManager.requestFocus(context, 100, 99)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+
+        // Short-circuits when focusable content flag is disabled.
+        focusManager.setHasFocusableContent(false)
+        assertThat(focusManager.requestFocus(context, 100)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+    }
+
+    @Test
+    fun `requestFocus on deactivated focus group selects child based on direction`() {
+        val context = HeadlessRemoteContext()
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                CoreDocument.DOCUMENT_API_LEVEL,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 400),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 200),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        val lookups = IntArray(2)
+        writer.root {
+            writer.row(
+                RecordingModifier()
+                    .componentId(500)
+                    .size(400, 120)
+                    .propertyBundle(
+                        1,
+                        0,
+                        intArrayOf(PropertyKeys.FOCUSED, PropertyKeys.CAN_FOCUS),
+                        intArrayOf(FocusManager.FOCUSED_FALSE, FocusManager.CAN_FOCUS_FALSE),
+                    ),
+                RowLayout.START,
+                RowLayout.TOP,
+            ) {
+                for (i in 0 until 2) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(501 + i)
+                            .size(180, 100)
+                            .propertyBundle(
+                                i + 2,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[i] =
+                            (writer.addPropertyBundleLookup(
+                                    PropertyKeys.FOCUSED,
+                                    FocusManager.FOCUSED_FALSE,
+                                ) - 0x100000000L)
+                                .toInt()
+                    }
+                }
+            }
+        }
+
+        val doc =
+            CoreDocument().apply {
+                mProfileMask = profileMask
+                initFromBuffer(
+                    RemoteComposeBuffer.fromInputStream(
+                        ByteArrayInputStream(writer.encodeToByteArray())
+                    )
+                )
+            }
+        context.setDocument(doc)
+        context.setAnimationEnabled(true)
+        context.paintContext = SoftwareRasterPaintContext(context, 400, 200)
+        context.mWidth = 400f
+        context.mHeight = 200f
+        doc.initializeContext(context)
+        doc.paint(context, Theme.UNSPECIFIED)
+
+        val focusManager = doc.focusManager
+        assertThat(focusManager.requestFocus(context, 500, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        assertThat(focusManager.requestFocus(context, 500, FocusDirection.LEFT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+    }
+
+    @Test
+    fun `ownerFocusCallback synchronizes request, change, and clear events`() {
+        val context = HeadlessRemoteContext()
+        val (doc, lookups) =
+            createGridDocument(context, rows = 2, cols = 2, initialFocusedIndex = -1)
+        val focusManager = doc.focusManager
+
+        var allowOwnerFocus = true
+        var requestOwnerCount = 0
+        var clearOwnerCount = 0
+        val componentChanges = ArrayList<Pair<Int, Int>>()
+
+        val callback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean {
+                    requestOwnerCount++
+                    return allowOwnerFocus
+                }
+
+                override fun onClearOwnerFocus() {
+                    clearOwnerCount++
+                }
+
+                override fun onFocusedComponentChanged(
+                    previousComponentId: Int,
+                    currentComponentId: Int,
+                ) {
+                    componentChanges.add(previousComponentId to currentComponentId)
+                }
+            }
+
+        focusManager.ownerFocusCallback = callback
+        assertThat(focusManager.ownerFocusCallback).isSameInstanceAs(callback)
+
+        // When onRequestOwnerFocus returns false, requestFocus and moveFocus abort without changes.
+        allowOwnerFocus = false
+        assertThat(focusManager.requestFocus(context, 101)).isFalse()
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT)).isFalse()
+        assertThat(requestOwnerCount).isEqualTo(2)
+        assertThat(componentChanges).isEmpty()
+        assertFocusedOnly(context, lookups, expectedIndex = -1)
+
+        // When allowed, requestFocus grants focus and reports -1 -> 101.
+        allowOwnerFocus = true
+        assertThat(focusManager.requestFocus(context, 101)).isTrue()
+        assertThat(requestOwnerCount).isEqualTo(3)
+        assertThat(componentChanges).containsExactly(-1 to 101)
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+
+        // Requesting focus on the same target does not emit a duplicate component change.
+        assertThat(focusManager.requestFocus(context, 101)).isTrue()
+        assertThat(componentChanges).containsExactly(-1 to 101)
+
+        // Moving focus reports 101 -> 102.
+        assertThat(focusManager.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        assertThat(componentChanges).containsExactly(-1 to 101, 101 to 102).inOrder()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // clearFocus with clearOwnerFocus=false clears component focus without calling
+        // onClearOwnerFocus.
+        assertThat(
+                focusManager.clearFocus(context, /* forced= */ true, /* clearOwnerFocus= */ false)
+            )
+            .isTrue()
+        assertThat(clearOwnerCount).isEqualTo(0)
+        assertThat(componentChanges).containsExactly(-1 to 101, 101 to 102, 102 to -1).inOrder()
+        assertFocusedOnly(context, lookups, expectedIndex = -1)
+
+        // clearFocus(context, forced) with clearOwnerFocus=true invokes onClearOwnerFocus.
+        assertThat(focusManager.requestFocus(context, 100)).isTrue()
+        assertThat(focusManager.clearFocus(context, /* forced= */ false)).isTrue()
+        assertThat(clearOwnerCount).isEqualTo(1)
+        assertThat(componentChanges)
+            .containsExactly(-1 to 101, 101 to 102, 102 to -1, -1 to 100, 100 to -1)
+            .inOrder()
+
+        // clearFocus when nothing is focused still notifies onClearOwnerFocus and returns false.
+        assertThat(focusManager.clearFocus(context, /* forced= */ true)).isFalse()
+        assertThat(clearOwnerCount).isEqualTo(2)
+
+        // reset() preserves the registered OwnerFocusCallback.
+        focusManager.reset()
+        assertThat(focusManager.ownerFocusCallback).isSameInstanceAs(callback)
+    }
+
+    @Test
+    fun `requestFocus on already-focused component skips repaint and syncs unnotified initial focus`() {
+        val context = HeadlessRemoteContext()
+        val (doc, lookups) =
+            createGridDocument(context, rows = 2, cols = 2, initialFocusedIndex = 0)
+        val focusManager = doc.focusManager
+
+        assertThat(focusManager.getFocusedComponentId(context)).isEqualTo(100)
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        val componentChanges = ArrayList<Pair<Int, Int>>()
+        focusManager.ownerFocusCallback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean = true
+
+                override fun onClearOwnerFocus() {}
+
+                override fun onFocusedComponentChanged(
+                    previousComponentId: Int,
+                    currentComponentId: Int,
+                ) {
+                    componentChanges.add(previousComponentId to currentComponentId)
+                }
+            }
+
+        // First requestFocus on the initially focused component notifies the new callback
+        // (-1 -> 100) without triggering a redundant repaint since property state did not change.
+        context.paintContext!!.clearNeedsRepaint()
+        assertThat(focusManager.requestFocus(context, 100)).isTrue()
+        assertThat(componentChanges).containsExactly(-1 to 100)
+        assertThat(context.paintContext!!.doesNeedsRepaint()).isFalse()
+
+        // Second requestFocus on the same already-focused component neither notifies nor repaints.
+        context.paintContext!!.clearNeedsRepaint()
+        assertThat(focusManager.requestFocus(context, 100)).isTrue()
+        assertThat(componentChanges).containsExactly(-1 to 100)
+        assertThat(context.paintContext!!.doesNeedsRepaint()).isFalse()
+
+        // Moving to another component both notifies and requests a repaint.
+        context.paintContext!!.clearNeedsRepaint()
+        assertThat(focusManager.requestFocus(context, 101)).isTrue()
+        assertThat(componentChanges).containsExactly(-1 to 100, 100 to 101).inOrder()
+        assertThat(context.paintContext!!.doesNeedsRepaint()).isTrue()
+        assertThat(focusManager.getFocusedComponentId(context)).isEqualTo(101)
+    }
+
+    @Test
+    fun `clearFocus cleans up tracked focus and callback notification when all focus targets are GONE`() {
+        val context = HeadlessRemoteContext()
+        val (doc, lookups) =
+            createGridDocument(context, rows = 1, cols = 2, initialFocusedIndex = -1)
+        val fm = doc.focusManager
+        val componentChanges = ArrayList<Pair<Int, Int>>()
+        var clearOwnerCount = 0
+        fm.ownerFocusCallback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean = true
+
+                override fun onClearOwnerFocus() {
+                    clearOwnerCount++
+                }
+
+                override fun onFocusedComponentChanged(
+                    previousComponentId: Int,
+                    currentComponentId: Int,
+                ) {
+                    componentChanges.add(previousComponentId to currentComponentId)
+                }
+            }
+
+        assertThat(fm.requestFocus(context, 100)).isTrue()
+        assertThat(componentChanges).containsExactly(-1 to 100)
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // Hide all focus targets so collectFocusTargetComponents() is empty.
+        doc.getComponent(100)!!.mScheduledVisibility = Component.Visibility.GONE
+        doc.getComponent(101)!!.mScheduledVisibility = Component.Visibility.GONE
+
+        assertThat(fm.clearFocus(context)).isFalse()
+        assertThat(clearOwnerCount).isEqualTo(1)
+        assertThat(componentChanges).containsExactly(-1 to 100, 100 to -1).inOrder()
+        assertThat(context.getInteger(lookups[0])).isEqualTo(0)
+
+        // Restoring visibility must not resurrect stale focus on component 100.
+        doc.getComponent(100)!!.mScheduledVisibility = Component.Visibility.VISIBLE
+        doc.getComponent(101)!!.mScheduledVisibility = Component.Visibility.VISIBLE
+        assertThat(fm.hasFocusedComponent(context)).isFalse()
+        assertThat(fm.getFocusedComponentId(context)).isEqualTo(-1)
+        assertFocusedOnly(context, lookups, expectedIndex = -1)
+    }
+
+    @Test
+    fun `moveFocus delegates to onMoveOwnerFocus at boundaries before wrapping`() {
+        val context = HeadlessRemoteContext()
+        val (doc, lookups) =
+            createGridDocument(context, rows = 2, cols = 2, initialFocusedIndex = 0)
+        val fm = doc.focusManager
+
+        val externalMoves = ArrayList<Int>()
+        var handleExternalMove = true
+        fm.ownerFocusCallback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean = true
+
+                override fun onClearOwnerFocus() {}
+
+                override fun onMoveOwnerFocus(direction: Int): Boolean {
+                    externalMoves.add(direction)
+                    return handleExternalMove
+                }
+            }
+
+        // At first box (0): PREVIOUS, UP, LEFT hand off externally and do not wrap internally.
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertThat(externalMoves)
+            .containsExactly(FocusDirection.PREVIOUS, FocusDirection.UP, FocusDirection.LEFT)
+            .inOrder()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // ENTER and EXIT do not invoke onMoveOwnerFocus.
+        externalMoves.clear()
+        assertThat(fm.moveFocus(context, FocusDirection.ENTER)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.EXIT)).isFalse()
+        assertThat(externalMoves).isEmpty()
+
+        // When onMoveOwnerFocus returns false, 1D wraps internally (when wrapAround=true)
+        // and 2D returns false at the edge.
+        handleExternalMove = false
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isFalse()
+        assertThat(externalMoves).containsExactly(FocusDirection.LEFT)
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS, /* wrapAround= */ false))
+            .isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS, /* wrapAround= */ true)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+
+        // At last box (3): NEXT, DOWN, RIGHT hand off externally when callback returns true.
+        externalMoves.clear()
+        handleExternalMove = true
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertThat(externalMoves)
+            .containsExactly(FocusDirection.NEXT, FocusDirection.DOWN, FocusDirection.RIGHT)
+            .inOrder()
+    }
+
+    @Test
+    fun `propertyKeys onEnter and onExit constants match wire format values`() {
+        assertThat(FocusManager.FOCUS_CANCEL_ID).isEqualTo(Int.MIN_VALUE)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_ANY_ID).isEqualTo(41)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_NEXT_ID).isEqualTo(42)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_PREVIOUS_ID).isEqualTo(43)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_LEFT_ID).isEqualTo(44)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_RIGHT_ID).isEqualTo(45)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_UP_ID).isEqualTo(46)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_DOWN_ID).isEqualTo(47)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_ENTER_ID).isEqualTo(48)
+        assertThat(PropertyKeys.FOCUS_ON_ENTER_EXIT_ID).isEqualTo(49)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_ANY_ID).isEqualTo(50)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_NEXT_ID).isEqualTo(51)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_PREVIOUS_ID).isEqualTo(52)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_LEFT_ID).isEqualTo(53)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_RIGHT_ID).isEqualTo(54)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_UP_ID).isEqualTo(55)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_DOWN_ID).isEqualTo(56)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_ENTER_ID).isEqualTo(57)
+        assertThat(PropertyKeys.FOCUS_ON_EXIT_EXIT_ID).isEqualTo(58)
+    }
+
+    @Test
+    fun `cancel directional overrides stop focus movement without fallback, wrap, or external move`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 320),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // 3x3 grid; center box (index 4, id=104) cancels all 6 directional moves.
+        val lookups = IntArray(9)
+        var idx = 0
+        writer.root {
+            writer.column(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                ColumnLayout.START,
+                ColumnLayout.TOP,
+            ) {
+                for (r in 0 until 3) {
+                    writer.row(
+                        RecordingModifier().fillMaxWidth().spacedBy(10f),
+                        RowLayout.START,
+                        RowLayout.TOP,
+                    ) {
+                        for (c in 0 until 3) {
+                            val current = idx++
+                            val ids =
+                                if (current == 4) {
+                                    intArrayOf(
+                                        PropertyKeys.FOCUSED,
+                                        PropertyKeys.FOCUS_NEXT_ID,
+                                        PropertyKeys.FOCUS_PREVIOUS_ID,
+                                        PropertyKeys.FOCUS_LEFT_ID,
+                                        PropertyKeys.FOCUS_RIGHT_ID,
+                                        PropertyKeys.FOCUS_UP_ID,
+                                        PropertyKeys.FOCUS_DOWN_ID,
+                                    )
+                                } else {
+                                    intArrayOf(PropertyKeys.FOCUSED)
+                                }
+                            val values =
+                                if (current == 4) {
+                                    intArrayOf(
+                                        FocusManager.FOCUSED_FALSE,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                    )
+                                } else {
+                                    intArrayOf(FocusManager.FOCUSED_FALSE)
+                                }
+                            writer.box(
+                                RecordingModifier()
+                                    .componentId(100 + current)
+                                    .size(90, 90)
+                                    .propertyBundle(current + 1, 0, ids, values),
+                                BoxLayout.START,
+                                BoxLayout.TOP,
+                            ) {
+                                lookups[current] = addFocusedLookup(writer)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 320)
+        val fm = doc.focusManager
+        var externalMoves = 0
+        fm.ownerFocusCallback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean = true
+
+                override fun onClearOwnerFocus() {}
+
+                override fun onMoveOwnerFocus(direction: Int): Boolean {
+                    externalMoves++
+                    return true
+                }
+            }
+
+        assertThat(fm.requestFocus(context, 104)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 4)
+
+        for (dir in
+            intArrayOf(
+                FocusDirection.NEXT,
+                FocusDirection.PREVIOUS,
+                FocusDirection.LEFT,
+                FocusDirection.RIGHT,
+                FocusDirection.UP,
+                FocusDirection.DOWN,
+            )) {
+            assertThat(fm.moveFocusWithResult(context, dir, /* wrapAround= */ true))
+                .isEqualTo(FocusManager.MOVE_RESULT_CANCELLED)
+            assertThat(fm.moveFocus(context, dir)).isFalse()
+            assertFocusedOnly(context, lookups, expectedIndex = 4)
+        }
+        assertThat(externalMoves).isEqualTo(0)
+    }
+
+    @Test
+    fun `cancel sentinel does not match auto-generated negative component id`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 200),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 100),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        val lookups = IntArray(2)
+        // First box has no explicit componentId so runtime assigns a negative ID (starting at -2).
+        writer.root {
+            writer.row(RecordingModifier().fillMaxSize(), RowLayout.START, RowLayout.TOP) {
+                writer.box(
+                    RecordingModifier()
+                        .size(80, 80)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(50)
+                        .size(80, 80)
+                        .propertyBundle(
+                            2,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED, PropertyKeys.FOCUS_NEXT_ID),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, FocusManager.FOCUS_CANCEL_ID),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[1] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 200, 100)
+        val fm = doc.focusManager
+
+        // Directly requesting FOCUS_CANCEL_ID must fail and not match any auto-generated node.
+        assertThat(fm.requestFocus(context, FocusManager.FOCUS_CANCEL_ID)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = -1)
+
+        // Auto-generated negative component IDs (starting at -2) remain reachable via requestFocus.
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        val autoGeneratedId = fm.getFocusedComponentId(context)
+        assertThat(autoGeneratedId).isAtMost(-2)
+        assertThat(fm.clearFocus(context, true)).isTrue()
+        assertThat(fm.requestFocus(context, autoGeneratedId)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // Moving NEXT from Box 50 with FOCUS_NEXT_ID = FOCUS_CANCEL_ID cancels instead of focusing.
+        assertThat(fm.requestFocus(context, 50)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+    }
+
+    @Test
+    fun `onEnter any redirects entry and ignores direction-specific keys while allowing internal traversal`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 200),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // 0: Outside (id=10), Group (id=200, onEnter any=22, left=21 ignored): 1: Child1 (id=21),
+        // 2: Child2 (id=22)
+        val lookups = IntArray(3)
+        writer.root {
+            writer.row(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                RowLayout.START,
+                RowLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(10)
+                        .size(80, 80)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                }
+                writer.row(
+                    RecordingModifier()
+                        .componentId(200)
+                        .size(200, 80)
+                        .spacedBy(10f)
+                        .propertyBundle(
+                            2,
+                            0,
+                            intArrayOf(
+                                PropertyKeys.FOCUS_ON_ENTER_ANY_ID,
+                                PropertyKeys.FOCUS_ON_ENTER_RIGHT_ID,
+                            ),
+                            intArrayOf(22, 21),
+                        ),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(21)
+                            .size(80, 80)
+                            .propertyBundle(
+                                3,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(22)
+                            .size(80, 80)
+                            .propertyBundle(
+                                4,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[2] = addFocusedLookup(writer)
+                    }
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 200)
+        val fm = doc.focusManager
+
+        // Entering Group via 2D RIGHT from Outside redirects to Child2 (22), ignoring RIGHT=21.
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Moving inside Group (Child2 -> Child1 via LEFT) does NOT re-trigger Group.onEnter.
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+
+        // Leaving Group back to Outside, then entering via 1D NEXT redirects to Child2 (22).
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Leaving Group, then requesting focus on Child1 (21) directly still triggers
+        // Group.onEnter.
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.requestFocus(context, 21)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Requesting focus on the container itself (200, without CAN_FOCUS=0) redirects via
+        // onEnter.
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.requestFocus(context, 200)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+    }
+
+    @Test
+    fun `onEnter per-direction redirects or cancels based on traversal direction`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 340),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 340),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // Layout:
+        //   Top (id=10, index 0) above Group
+        //   Left (id=11, index 1) | Group (id=200, CAN_FOCUS=0) { C1(21, idx 4), C2(22, idx 5) } |
+        // Right (id=12, index 2)
+        //   Bottom (id=13, index 3) below Group
+        // Group onEnter: right->22, left->21, down->CANCEL, up->22, next->22, previous->CANCEL
+        val lookups = IntArray(6)
+        writer.root {
+            writer.column(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                ColumnLayout.START,
+                ColumnLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(10)
+                        .size(320, 60)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                }
+                writer.row(
+                    RecordingModifier().fillMaxWidth().spacedBy(10f),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(11)
+                            .size(60, 80)
+                            .propertyBundle(
+                                2,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                    writer.row(
+                        RecordingModifier()
+                            .componentId(200)
+                            .size(180, 80)
+                            .spacedBy(10f)
+                            .propertyBundle(
+                                3,
+                                0,
+                                intArrayOf(
+                                    PropertyKeys.CAN_FOCUS,
+                                    PropertyKeys.FOCUS_ON_ENTER_RIGHT_ID,
+                                    PropertyKeys.FOCUS_ON_ENTER_LEFT_ID,
+                                    PropertyKeys.FOCUS_ON_ENTER_DOWN_ID,
+                                    PropertyKeys.FOCUS_ON_ENTER_UP_ID,
+                                    PropertyKeys.FOCUS_ON_ENTER_NEXT_ID,
+                                    PropertyKeys.FOCUS_ON_ENTER_PREVIOUS_ID,
+                                ),
+                                intArrayOf(
+                                    FocusManager.CAN_FOCUS_FALSE,
+                                    22,
+                                    21,
+                                    FocusManager.FOCUS_CANCEL_ID,
+                                    22,
+                                    22,
+                                    FocusManager.FOCUS_CANCEL_ID,
+                                ),
+                            ),
+                        RowLayout.START,
+                        RowLayout.TOP,
+                    ) {
+                        writer.box(
+                            RecordingModifier()
+                                .componentId(21)
+                                .size(80, 80)
+                                .propertyBundle(
+                                    4,
+                                    0,
+                                    intArrayOf(PropertyKeys.FOCUSED),
+                                    intArrayOf(FocusManager.FOCUSED_FALSE),
+                                ),
+                            BoxLayout.START,
+                            BoxLayout.TOP,
+                        ) {
+                            lookups[4] = addFocusedLookup(writer)
+                        }
+                        writer.box(
+                            RecordingModifier()
+                                .componentId(22)
+                                .size(80, 80)
+                                .propertyBundle(
+                                    5,
+                                    0,
+                                    intArrayOf(PropertyKeys.FOCUSED),
+                                    intArrayOf(FocusManager.FOCUSED_FALSE),
+                                ),
+                            BoxLayout.START,
+                            BoxLayout.TOP,
+                        ) {
+                            lookups[5] = addFocusedLookup(writer)
+                        }
+                    }
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(12)
+                            .size(60, 80)
+                            .propertyBundle(
+                                6,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[2] = addFocusedLookup(writer)
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(13)
+                        .size(320, 60)
+                        .propertyBundle(
+                            7,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[3] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 340, 340)
+        val fm = doc.focusManager
+
+        // From Left -> RIGHT enters Group and redirects to C2 (22, index 5).
+        assertThat(fm.requestFocus(context, 11)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 5)
+
+        // From Right -> LEFT enters Group and redirects to C1 (21, index 4).
+        assertThat(fm.requestFocus(context, 12)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 4)
+
+        // From Top -> DOWN cancels entering Group, skipping Group to land on Left (11) or
+        // Right/Bottom.
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isTrue()
+        assertThat(fm.getFocusedComponentId(context)).isNotEqualTo(21)
+        assertThat(fm.getFocusedComponentId(context)).isNotEqualTo(22)
+
+        // From Bottom -> UP enters Group and redirects to C2 (22, index 5).
+        assertThat(fm.requestFocus(context, 13)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 5)
+
+        // From Left -> 1D NEXT enters Group and redirects to C2 (22, index 5).
+        assertThat(fm.requestFocus(context, 11)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 5)
+
+        // From Right -> 1D PREVIOUS cancels entering Group, skipping both children to Left (11,
+        // index 1).
+        assertThat(fm.requestFocus(context, 12)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+    }
+
+    @Test
+    fun `onEnter cancel skips blocked group in 1D and 2D even without canFocus false`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 120),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // Left (id=10, idx 0) | BlockedGroup (onEnter any=CANCEL) { Child (id=20, idx 1) } | Right
+        // (id=30, idx 2)
+        val lookups = IntArray(3)
+        writer.root {
+            writer.row(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                RowLayout.START,
+                RowLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(10)
+                        .size(80, 80)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(200)
+                        .size(80, 80)
+                        .propertyBundle(
+                            2,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUS_ON_ENTER_ANY_ID),
+                            intArrayOf(FocusManager.FOCUS_CANCEL_ID),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(20)
+                            .size(80, 80)
+                            .propertyBundle(
+                                3,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(30)
+                        .size(80, 80)
+                        .propertyBundle(
+                            4,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[2] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 120)
+        val fm = doc.focusManager
+
+        // Direct requestFocus into blocked child or group fails.
+        assertThat(fm.requestFocus(context, 20)).isFalse()
+        assertThat(fm.requestFocus(context, 200)).isFalse()
+
+        // 2D RIGHT skips BlockedGroup and focuses Right (30, index 2).
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // 1D PREVIOUS skips BlockedGroup and focuses Left (10, index 0).
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // 1D NEXT skips BlockedGroup and focuses Right (30, index 2).
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+    }
+
+    @Test
+    fun `onEnter triggers top-down outer before inner and does not trigger on destination itself`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 200),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // Outer (onEnter any=102) -> Inner (onEnter any=103) -> Target (id=101, onEnter any=CANCEL)
+        // Also Sibling102 (id=102, direct child of Outer), Sibling103 (id=103, child of Inner)
+        val lookups = IntArray(3)
+        writer.root {
+            writer.column(
+                RecordingModifier()
+                    .componentId(200)
+                    .size(300, 180)
+                    .propertyBundle(
+                        1,
+                        0,
+                        intArrayOf(PropertyKeys.FOCUS_ON_ENTER_ANY_ID),
+                        intArrayOf(102),
+                    ),
+                ColumnLayout.START,
+                ColumnLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(102)
+                        .size(80, 40)
+                        .propertyBundle(
+                            2,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED, PropertyKeys.FOCUS_ON_ENTER_ANY_ID),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, FocusManager.FOCUS_CANCEL_ID),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[1] = addFocusedLookup(writer)
+                }
+                writer.row(
+                    RecordingModifier()
+                        .componentId(201)
+                        .size(200, 80)
+                        .propertyBundle(
+                            3,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUS_ON_ENTER_ANY_ID),
+                            intArrayOf(103),
+                        ),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(101)
+                            .size(80, 60)
+                            .propertyBundle(
+                                4,
+                                0,
+                                intArrayOf(
+                                    PropertyKeys.FOCUSED,
+                                    PropertyKeys.FOCUS_ON_ENTER_ANY_ID,
+                                ),
+                                intArrayOf(
+                                    FocusManager.FOCUSED_FALSE,
+                                    FocusManager.FOCUS_CANCEL_ID,
+                                ),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[0] = addFocusedLookup(writer)
+                    }
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(103)
+                            .size(80, 60)
+                            .propertyBundle(
+                                5,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[2] = addFocusedLookup(writer)
+                    }
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 200)
+        val fm = doc.focusManager
+
+        // Entering 101 from outside runs Outer.onEnter FIRST -> redirects to 102 (index 1).
+        // 102's own onEnter=CANCEL does NOT prevent 102 itself from gaining focus.
+        assertThat(fm.requestFocus(context, 101)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+
+        // Now focus is inside Outer (on 102). Requesting 101 does NOT re-enter Outer,
+        // so Inner.onEnter runs and redirects to 103 (index 2).
+        assertThat(fm.requestFocus(context, 101)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Now focus is inside Inner (on 103). Requesting 101 does NOT re-enter Inner,
+        // and 101's own onEnter=CANCEL does NOT prevent 101 itself from gaining focus.
+        assertThat(fm.requestFocus(context, 101)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+    }
+
+    @Test
+    fun `onExit blocks or redirects leaving group across 1D, 2D, requestFocus, wrap-around, and external move`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 160),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // LeftOutside (id=10, idx 0) | TrapGroup (onExit any=CANCEL, left=10 ignored) { G1(21, idx
+        // 1), G2(22, idx 2) } | RightOutside (id=30, idx 3)
+        val lookups = IntArray(4)
+        writer.root {
+            writer.row(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                RowLayout.START,
+                RowLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(10)
+                        .size(60, 80)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                }
+                writer.row(
+                    RecordingModifier()
+                        .componentId(200)
+                        .size(160, 80)
+                        .spacedBy(10f)
+                        .propertyBundle(
+                            2,
+                            0,
+                            intArrayOf(
+                                PropertyKeys.CAN_FOCUS,
+                                PropertyKeys.FOCUS_ON_EXIT_ANY_ID,
+                                PropertyKeys.FOCUS_ON_EXIT_LEFT_ID,
+                            ),
+                            intArrayOf(
+                                FocusManager.CAN_FOCUS_FALSE,
+                                FocusManager.FOCUS_CANCEL_ID,
+                                10,
+                            ),
+                        ),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(21)
+                            .size(70, 80)
+                            .propertyBundle(
+                                3,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(22)
+                            .size(70, 80)
+                            .propertyBundle(
+                                4,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[2] = addFocusedLookup(writer)
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(30)
+                        .size(60, 80)
+                        .propertyBundle(
+                            5,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[3] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 160)
+        val fm = doc.focusManager
+        var externalMoves = 0
+        fm.ownerFocusCallback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean = true
+
+                override fun onClearOwnerFocus() {}
+
+                override fun onMoveOwnerFocus(direction: Int): Boolean {
+                    externalMoves++
+                    return true
+                }
+            }
+
+        assertThat(fm.requestFocus(context, 21)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+
+        // Internal movement inside TrapGroup (21 <-> 22) works freely.
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+
+        // Leaving TrapGroup in any direction (1D, 2D, requestFocus, external) is cancelled;
+        // FOCUS_ON_EXIT_ANY_ID overrides FOCUS_ON_EXIT_LEFT_ID.
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.PREVIOUS)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isFalse()
+        assertThat(fm.requestFocus(context, 10)).isFalse()
+        assertThat(fm.requestFocus(context, 30)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isFalse()
+        assertThat(fm.moveFocus(context, FocusDirection.NEXT, /* wrapAround= */ true)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+        assertThat(externalMoves).isEqualTo(0)
+    }
+
+    @Test
+    fun `onExit per-direction redirects specific exits bottom-up and ignores dead-end 2D moves`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 240),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // OuterGroup (onExit right=31) -> InnerGroup (onExit down=32, right unset) -> Child (id=20,
+        // idx 0, onExit any=CANCEL ignored for implicit exit)
+        // RightNeighbor (id=30, idx 1), RedirectA (id=31, idx 2), RedirectB (id=32, idx 3)
+        val lookups = IntArray(4)
+        writer.root {
+            writer.column(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                ColumnLayout.START,
+                ColumnLayout.TOP,
+            ) {
+                writer.row(
+                    RecordingModifier().fillMaxWidth().spacedBy(10f),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(200)
+                            .size(100, 80)
+                            .propertyBundle(
+                                1,
+                                0,
+                                intArrayOf(
+                                    PropertyKeys.FOCUS_ON_EXIT_RIGHT_ID,
+                                    PropertyKeys.FOCUS_ON_EXIT_DOWN_ID,
+                                ),
+                                intArrayOf(31, 31),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        writer.box(
+                            RecordingModifier()
+                                .componentId(201)
+                                .size(90, 70)
+                                .propertyBundle(
+                                    2,
+                                    0,
+                                    intArrayOf(PropertyKeys.FOCUS_ON_EXIT_DOWN_ID),
+                                    intArrayOf(32),
+                                ),
+                            BoxLayout.START,
+                            BoxLayout.TOP,
+                        ) {
+                            writer.box(
+                                RecordingModifier()
+                                    .componentId(20)
+                                    .size(80, 60)
+                                    .propertyBundle(
+                                        3,
+                                        0,
+                                        intArrayOf(
+                                            PropertyKeys.FOCUSED,
+                                            PropertyKeys.FOCUS_ON_EXIT_RIGHT_ID,
+                                        ),
+                                        intArrayOf(
+                                            FocusManager.FOCUSED_FALSE,
+                                            FocusManager.FOCUS_CANCEL_ID,
+                                        ),
+                                    ),
+                                BoxLayout.START,
+                                BoxLayout.TOP,
+                            ) {
+                                lookups[0] = addFocusedLookup(writer)
+                            }
+                        }
+                    }
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(30)
+                            .size(80, 60)
+                            .propertyBundle(
+                                4,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                }
+                writer.row(
+                    RecordingModifier().fillMaxWidth().spacedBy(10f),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(31)
+                            .size(80, 60)
+                            .propertyBundle(
+                                5,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[2] = addFocusedLookup(writer)
+                    }
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(32)
+                            .size(80, 60)
+                            .propertyBundle(
+                                6,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[3] = addFocusedLookup(writer)
+                    }
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 240)
+        val fm = doc.focusManager
+
+        assertThat(fm.requestFocus(context, 20)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // Dead-end UP (no component above, no external view): returns false, focus unchanged.
+        assertThat(fm.moveFocus(context, FocusDirection.UP)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // Moving DOWN exits InnerGroup first (bottom-up): InnerGroup overrides OuterGroup -> 32
+        // (idx 3).
+        assertThat(fm.moveFocus(context, FocusDirection.DOWN)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+
+        // Moving RIGHT from Child (20): Child's own onExit does NOT run on implicit exit,
+        // InnerGroup has no RIGHT onExit, so OuterGroup.onExit(RIGHT) redirects to 31 (idx 2).
+        assertThat(fm.requestFocus(context, 20)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+    }
+
+    @Test
+    fun `explicit ENTER and EXIT respect focused component onEnter, onExit, and ancestor onExit`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 240),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // Parent (id=10, idx 0, focusable, onEnter enter=12)
+        //  └── MiddleGroup (id=100, CAN_FOCUS=0, onExit exit=13)
+        //       ├── Child1 (id=11, idx 1, onExit exit=CANCEL)
+        //       └── Child2 (id=12, idx 2)
+        // External (id=13, idx 3)
+        val lookups = IntArray(4)
+        writer.root {
+            writer.column(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                ColumnLayout.START,
+                ColumnLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(10)
+                        .size(220, 120)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(
+                                PropertyKeys.FOCUSED,
+                                PropertyKeys.FOCUS_ON_ENTER_ENTER_ID,
+                            ),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, 12),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                    writer.row(
+                        RecordingModifier()
+                            .componentId(100)
+                            .size(200, 100)
+                            .spacedBy(10f)
+                            .propertyBundle(
+                                2,
+                                0,
+                                intArrayOf(
+                                    PropertyKeys.CAN_FOCUS,
+                                    PropertyKeys.FOCUS_ON_EXIT_EXIT_ID,
+                                ),
+                                intArrayOf(FocusManager.CAN_FOCUS_FALSE, 13),
+                            ),
+                        RowLayout.START,
+                        RowLayout.TOP,
+                    ) {
+                        writer.box(
+                            RecordingModifier()
+                                .componentId(11)
+                                .size(80, 80)
+                                .propertyBundle(
+                                    3,
+                                    0,
+                                    intArrayOf(
+                                        PropertyKeys.FOCUSED,
+                                        PropertyKeys.FOCUS_ON_EXIT_EXIT_ID,
+                                    ),
+                                    intArrayOf(
+                                        FocusManager.FOCUSED_FALSE,
+                                        FocusManager.FOCUS_CANCEL_ID,
+                                    ),
+                                ),
+                            BoxLayout.START,
+                            BoxLayout.TOP,
+                        ) {
+                            lookups[1] = addFocusedLookup(writer)
+                        }
+                        writer.box(
+                            RecordingModifier()
+                                .componentId(12)
+                                .size(80, 80)
+                                .propertyBundle(
+                                    4,
+                                    0,
+                                    intArrayOf(PropertyKeys.FOCUSED),
+                                    intArrayOf(FocusManager.FOCUSED_FALSE),
+                                ),
+                            BoxLayout.START,
+                            BoxLayout.TOP,
+                        ) {
+                            lookups[2] = addFocusedLookup(writer)
+                        }
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(13)
+                        .size(100, 60)
+                        .propertyBundle(
+                            5,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[3] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 240)
+        val fm = doc.focusManager
+
+        // Explicit ENTER on Parent (10) redirects via Parent.onEnter(ENTER) to Child2 (12).
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.moveFocus(context, FocusDirection.ENTER)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Explicit EXIT on Child2 (12) would move to Parent (10), leaving MiddleGroup ->
+        // MiddleGroup.onExit(EXIT) redirects to External (13, index 3).
+        assertThat(fm.moveFocus(context, FocusDirection.EXIT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+
+        // Requesting Child1 (11) from outside with default ENTER triggers Parent.onEnter(ENTER)=12.
+        assertThat(fm.requestFocus(context, 11)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Move inside MiddleGroup to Child1 (11), then explicit EXIT is cancelled by
+        // Child1.onExit(EXIT)=CANCEL.
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+        assertThat(fm.moveFocus(context, FocusDirection.EXIT)).isFalse()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+    }
+
+    @Test
+    fun `clearFocus respects ancestor onExit cancel and redirect unless forced`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 320),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 200),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // GroupCancel (onExit exit=CANCEL) -> Box1 (id=10, idx 0)
+        // GroupRedirect (onExit exit=30) -> Box2 (id=20, idx 1)
+        // Box3 (id=30, idx 2, own onExit any=CANCEL — must NOT veto clearFocus on itself!)
+        val lookups = IntArray(3)
+        writer.root {
+            writer.row(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                RowLayout.START,
+                RowLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(100)
+                        .size(80, 80)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUS_ON_EXIT_EXIT_ID),
+                            intArrayOf(FocusManager.FOCUS_CANCEL_ID),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(10)
+                            .size(80, 80)
+                            .propertyBundle(
+                                2,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[0] = addFocusedLookup(writer)
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(200)
+                        .size(80, 80)
+                        .propertyBundle(
+                            3,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUS_ON_EXIT_EXIT_ID),
+                            intArrayOf(30),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(20)
+                            .size(80, 80)
+                            .propertyBundle(
+                                4,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(30)
+                        .size(80, 80)
+                        .propertyBundle(
+                            5,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED, PropertyKeys.FOCUS_ON_EXIT_ANY_ID),
+                            intArrayOf(FocusManager.FOCUSED_FALSE, FocusManager.FOCUS_CANCEL_ID),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[2] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 320, 200)
+        val fm = doc.focusManager
+        var clearOwnerCount = 0
+        fm.ownerFocusCallback =
+            object : FocusManager.OwnerFocusCallback {
+                override fun onRequestOwnerFocus(): Boolean = true
+
+                override fun onClearOwnerFocus() {
+                    clearOwnerCount++
+                }
+            }
+
+        // Ancestor onExit=CANCEL vetoes non-forced clearFocus and does NOT call onClearOwnerFocus.
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertThat(fm.clearFocus(context, /* forced= */ false)).isFalse()
+        assertThat(clearOwnerCount).isEqualTo(0)
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+
+        // Forced clearFocus bypasses ancestor onExit=CANCEL and clears focus.
+        assertThat(fm.clearFocus(context, /* forced= */ true)).isTrue()
+        assertThat(clearOwnerCount).isEqualTo(1)
+        assertFocusedOnly(context, lookups, expectedIndex = -1)
+
+        // Ancestor onExit=30 redirects non-forced clearFocus to Box 30 without clearing owner
+        // focus.
+        assertThat(fm.requestFocus(context, 20)).isTrue()
+        assertThat(fm.clearFocus(context, /* forced= */ false)).isFalse()
+        assertThat(clearOwnerCount).isEqualTo(1)
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // Focused leaf's own onExit=CANCEL does NOT prevent non-forced clearFocus.
+        assertThat(fm.clearFocus(context, /* forced= */ false)).isTrue()
+        assertThat(clearOwnerCount).isEqualTo(2)
+        assertFocusedOnly(context, lookups, expectedIndex = -1)
+    }
+
+    @Test
+    fun `onEnter and onExit mutual redirect cycles terminate safely`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 220),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 100),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        // GroupA (onEnter any=20) -> BoxA (id=10, idx 0)
+        // GroupB (onEnter any=10) -> BoxB (id=20, idx 1)
+        val lookups = IntArray(2)
+        writer.root {
+            writer.row(
+                RecordingModifier().fillMaxSize().spacedBy(10f),
+                RowLayout.START,
+                RowLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(100)
+                        .size(90, 80)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUS_ON_ENTER_ANY_ID),
+                            intArrayOf(20),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(10)
+                            .size(90, 80)
+                            .propertyBundle(
+                                2,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[0] = addFocusedLookup(writer)
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(200)
+                        .size(90, 80)
+                        .propertyBundle(
+                            3,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUS_ON_ENTER_ANY_ID),
+                            intArrayOf(10),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    writer.box(
+                        RecordingModifier()
+                            .componentId(20)
+                            .size(90, 80)
+                            .propertyBundle(
+                                4,
+                                0,
+                                intArrayOf(PropertyKeys.FOCUSED),
+                                intArrayOf(FocusManager.FOCUSED_FALSE),
+                            ),
+                        BoxLayout.START,
+                        BoxLayout.TOP,
+                    ) {
+                        lookups[1] = addFocusedLookup(writer)
+                    }
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 220, 100)
+        val fm = doc.focusManager
+
+        // GroupA -> 20 -> GroupB -> 10 -> GroupA (re-entry skipped!) -> lands on 10 without loop.
+        assertThat(fm.requestFocus(context, 10)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 0)
+    }
+
+    @Test
+    fun `requestFocus on focus group runs onEnter ENTER even when a child is already focused`() {
+        val profileMask = RcProfiles.PROFILE_ANDROIDX or RcProfiles.PROFILE_EXPERIMENTAL
+        val writer =
+            RemoteComposeWriter(
+                RcPlatformServices.None,
+                RemoteComposeWriter.hTag(Header.DOC_WIDTH, 240),
+                RemoteComposeWriter.hTag(Header.DOC_HEIGHT, 240),
+                RemoteComposeWriter.hTag(Header.DOC_PROFILES, profileMask),
+            )
+        val lookups = IntArray(5)
+        writer.root {
+            writer.column(
+                RecordingModifier().fillMaxSize(),
+                ColumnLayout.START,
+                ColumnLayout.TOP,
+            ) {
+                writer.box(
+                    RecordingModifier()
+                        .componentId(101)
+                        .size(160, 50)
+                        .propertyBundle(
+                            1,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[0] = addFocusedLookup(writer)
+                }
+                writer.row(
+                    RecordingModifier()
+                        .componentId(102)
+                        .propertyBundle(
+                            2,
+                            0,
+                            intArrayOf(
+                                PropertyKeys.CAN_FOCUS,
+                                PropertyKeys.FOCUS_ON_ENTER_ENTER_ID,
+                            ),
+                            intArrayOf(FocusManager.CAN_FOCUS_FALSE, 104),
+                        ),
+                    RowLayout.START,
+                    RowLayout.TOP,
+                ) {
+                    for (i in 0 until 3) {
+                        writer.box(
+                            RecordingModifier()
+                                .componentId(103 + i)
+                                .size(60, 50)
+                                .propertyBundle(
+                                    3 + i,
+                                    0,
+                                    intArrayOf(PropertyKeys.FOCUSED),
+                                    intArrayOf(FocusManager.FOCUSED_FALSE),
+                                ),
+                            BoxLayout.START,
+                            BoxLayout.TOP,
+                        ) {
+                            lookups[1 + i] = addFocusedLookup(writer)
+                        }
+                    }
+                }
+                writer.box(
+                    RecordingModifier()
+                        .componentId(106)
+                        .size(160, 50)
+                        .propertyBundle(
+                            6,
+                            0,
+                            intArrayOf(PropertyKeys.FOCUSED),
+                            intArrayOf(FocusManager.FOCUSED_FALSE),
+                        ),
+                    BoxLayout.START,
+                    BoxLayout.TOP,
+                ) {
+                    lookups[4] = addFocusedLookup(writer)
+                }
+            }
+        }
+        val context = HeadlessRemoteContext()
+        val doc = initAndPaintDoc(writer, context, profileMask, 240, 240)
+        val fm = doc.focusManager
+
+        // From outside (Top Button and Bottom Button), requestFocus(row) focuses item 2 (104).
+        assertThat(fm.requestFocus(context, 101)).isTrue()
+        assertThat(fm.requestFocus(context, 102)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        assertThat(fm.requestFocus(context, 106)).isTrue()
+        assertThat(fm.requestFocus(context, 102)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // When item 2 (104) is already focused, requestFocus(row) keeps focus on item 2 (not 1).
+        assertThat(fm.requestFocus(context, 102)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // When item 3 (105) is focused, requestFocus(row) redirects to item 2 (not item 1).
+        assertThat(fm.moveFocus(context, FocusDirection.RIGHT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 3)
+        assertThat(fm.requestFocus(context, 102)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
+
+        // When item 1 (103) is focused, requestFocus(row) redirects to item 2.
+        assertThat(fm.moveFocus(context, FocusDirection.LEFT)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 1)
+        assertThat(fm.requestFocus(context, 102)).isTrue()
+        assertFocusedOnly(context, lookups, expectedIndex = 2)
     }
 
     private fun assertFocusedOnly(
