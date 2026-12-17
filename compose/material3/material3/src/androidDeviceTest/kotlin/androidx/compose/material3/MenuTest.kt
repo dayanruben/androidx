@@ -30,12 +30,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
@@ -238,5 +246,87 @@ class MenuTest {
         assertThat(trailingBounds.right.value).isAtMost(itemBounds.right.value)
         // Text is constrained to the space before the trailing content.
         assertThat(textBounds.right.value).isAtMost(trailingBounds.left.value)
+    }
+
+    @Test
+    fun expressiveDropdownMenuItem_doesNotExposeSelectedSemantics() {
+        var clicked = false
+        rule.setContent {
+            DropdownMenuItem(
+                onClick = { clicked = true },
+                text = { Text("Delete") },
+                shape = MenuDefaults.leadingItemShape,
+                modifier = Modifier.testTag("MenuItem"),
+            )
+        }
+
+        rule
+            .onNodeWithTag("MenuItem")
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Selected))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assertHasClickAction()
+            .performClick()
+
+        rule.runOnIdle { assertThat(clicked).isTrue() }
+    }
+
+    @Test
+    fun selectableDropdownMenuItem_exposesSelectedSemantics() {
+        var selected by mutableStateOf(false)
+        rule.setContent {
+            SelectableDropdownMenuItem(
+                selected = selected,
+                onClick = { selected = !selected },
+                text = { Text("Option") },
+                shapes = MenuDefaults.itemShapes(),
+                modifier = Modifier.testTag("SelectableMenuItem"),
+            )
+        }
+
+        rule
+            .onNodeWithTag("SelectableMenuItem")
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .performClick()
+
+        rule.onNodeWithTag("SelectableMenuItem").assertIsSelected()
+    }
+
+    @Test
+    fun selectableItem_selectionAnimation_doesNotRecomposeItem() {
+        var selected by mutableStateOf(false)
+        var compositions = 0
+        var contentColor = Color.Unspecified
+        var selectedContentColor = Color.Unspecified
+        rule.setMaterialContent(lightColorScheme()) {
+            val colors = MenuDefaults.selectableItemColors()
+            selectedContentColor = contentColorFor(colors.selectedContainerColor)
+            SelectableDropdownMenuItem(
+                selected = selected,
+                onClick = {},
+                text = { Text("Item") },
+                shapes = MenuItemShapes(RectangleShape, RectangleShape),
+                colors = colors,
+                // Runs each time the item's Surface recomposes.
+                modifier =
+                    Modifier.composed {
+                        compositions++
+                        contentColor = LocalContentColor.current
+                        Modifier
+                    },
+            )
+        }
+        rule.mainClock.autoAdvance = false
+        val before = rule.runOnIdle { compositions }
+
+        rule.runOnIdle { selected = true }
+        for (frame in 0 until 30) {
+            rule.mainClock.advanceTimeByFrame()
+        }
+
+        rule.runOnIdle {
+            assertThat(compositions - before).isAtMost(2)
+            assertThat(contentColor).isEqualTo(selectedContentColor)
+        }
     }
 }

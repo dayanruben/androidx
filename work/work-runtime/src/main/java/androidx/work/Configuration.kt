@@ -478,6 +478,13 @@ public class Configuration internal constructor(builder: Builder) {
          *
          * For best performance this [Executor] should be bounded.
          *
+         * If the provided [Executor] implements [java.util.concurrent.ScheduledExecutorService],
+         * [WorkManager] also uses it to schedule internal coroutine delays and timeouts (so its
+         * `schedule(Runnable, long, TimeUnit)` must be functional). When it is a
+         * [java.util.concurrent.ScheduledThreadPoolExecutor], [WorkManager] enables
+         * [java.util.concurrent.ScheduledThreadPoolExecutor.setRemoveOnCancelPolicy] (`true`) on
+         * it; wrap or dedicate the executor if you rely on retaining cancelled tasks.
+         *
          * For more information look at [androidx.room.RoomDatabase.Builder.setQueryExecutor].
          *
          * @param taskExecutor The [Executor] which will be used by WorkManager for all its internal
@@ -603,8 +610,8 @@ public class Configuration internal constructor(builder: Builder) {
 
         /**
          * Specifies a `Consumer<Throwable>` that can be used to intercept exceptions caused when
-         * trying to initialize {@link WorkManager}, that usually happens when WorkManager cannot
-         * access its internal datastore.
+         * trying to initialize [WorkManager], that usually happens when WorkManager cannot access
+         * its internal datastore.
          *
          * This exception handler will be invoked on a thread bound to [Configuration.taskExecutor].
          *

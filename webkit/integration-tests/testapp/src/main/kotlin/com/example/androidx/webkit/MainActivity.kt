@@ -151,6 +151,14 @@ class MainActivity : AppCompatActivity() {
                         getResources().getString(R.string.download_handler_activity_title),
                         Intent(this, DownloadHandlerActivity::class.java),
                     ),
+                    MenuListView.MenuItem(
+                        getResources().getString(R.string.inset_activity_title),
+                        Intent(this, InsetActivity::class.java),
+                    ),
+                    MenuListView.MenuItem(
+                        getResources().getString(R.string.web_search_activity_title),
+                        Intent(this, WebSearchActivity::class.java),
+                    ),
                 )
             )
     }

@@ -141,7 +141,7 @@ public value class Color(public val value: ULong) {
      * [ColorSpace.getMinValue] and [ColorSpace.getMaxValue]).
      *
      * If this color's color model is not [RGB][ColorModel.Rgb], calling this is the first component
-     * of the ColorSpace.
+     * of the [ColorSpace].
      *
      * @see alpha
      * @see blue
@@ -162,7 +162,7 @@ public value class Color(public val value: ULong) {
      * (see [ColorSpace.getMinValue] and [ColorSpace.getMaxValue]).
      *
      * If this color's color model is not [RGB][ColorModel.Rgb], calling this is the second
-     * component of the ColorSpace.
+     * component of the [ColorSpace].
      *
      * @see alpha
      * @see red
@@ -183,7 +183,7 @@ public value class Color(public val value: ULong) {
      * [ColorSpace.getMinValue] and [ColorSpace.getMaxValue]).
      *
      * If this color's color model is not [RGB][ColorModel.Rgb], calling this is the third component
-     * of the ColorSpace.
+     * of the [ColorSpace].
      *
      * @see alpha
      * @see red
@@ -489,7 +489,7 @@ internal fun UncheckedColor(
  * [sRGB][ColorSpaces.Srgb] color space.
  *
  * @param color The ARGB color int to create a <code>Color</code> from.
- * @return A non-null instance of {@link Color}
+ * @return A non-null instance of [Color]
  */
 @Stable
 public fun Color(@ColorInt color: Int): Color {
@@ -504,7 +504,7 @@ public fun Color(@ColorInt color: Int): Color {
  *     val color = Color(0xFF000080)
  *
  * @param color The 32-bit ARGB color int to create a <code>Color</code> from
- * @return A non-null instance of {@link Color}
+ * @return A non-null instance of [Color]
  */
 @Stable
 public fun Color(color: Long): Color {
@@ -519,7 +519,7 @@ public fun Color(color: Long): Color {
  * @param green The green component of the color, between 0 and 255.
  * @param blue The blue component of the color, between 0 and 255.
  * @param alpha The alpha component of the color, between 0 and 255.
- * @return A non-null instance of {@link Color}
+ * @return A non-null instance of [Color]
  */
 @Stable
 public fun Color(
@@ -682,7 +682,7 @@ public inline fun Color.takeOrElse(block: () -> Color): Color = if (isSpecified)
  *
  * Can be used as:
  *
- * fun nonBoxedArgs(color: ColorProducer?)
+ * fun nonBoxedArgs(color: [ColorProducer]?)
  */
 public fun interface ColorProducer {
     /** Return the color */

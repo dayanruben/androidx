@@ -38,7 +38,7 @@ import androidx.compose.ui.platform.LocalResources
  * Create a [Painter] from an Android resource id. This can load either an instance of
  * [BitmapPainter] or [VectorPainter] for [ImageBitmap] based assets or vector based assets
  * respectively. The resources with the given id must point to either fully rasterized images (ex.
- * PNG or JPG files) or VectorDrawable xml assets. API based xml Drawables are not supported here.
+ * PNG or JPG files) or `VectorDrawable` xml assets. API based xml Drawables are not supported here.
  *
  * Example:
  *
@@ -88,16 +88,22 @@ private fun loadVectorResource(
 ): ImageVector {
     val imageVectorCache = LocalImageVectorCache.current
     val key = ImageVectorCache.Key(theme, id)
-    var imageVectorEntry = imageVectorCache[key]
-    if (imageVectorEntry == null) {
+    var imageVector = imageVectorCache[key]
+    if (imageVector == null) {
         @Suppress("ResourceType") val parser = res.getXml(id)
         if (parser.seekToStartTag().name != "vector") {
             throw IllegalArgumentException(errorMessage)
         }
-        imageVectorEntry = loadVectorResourceInner(theme, res, parser, changingConfigurations)
-        imageVectorCache[key] = imageVectorEntry
+        imageVector =
+            loadVectorResourceIntoCache(
+                res,
+                parser,
+                changingConfigurations,
+                imageVectorCache,
+                key,
+            )
     }
-    return imageVectorEntry.imageVector
+    return imageVector
 }
 
 /**
