@@ -80,7 +80,8 @@ abstract class AndroidXExtension(
      *
      * - Set it in build.gradle as `mavenVersion = LibraryVersions.X`. Other projects read it from
      *   there without configuring this one.
-     * - Setting it is an error if [mavenGroup] has an atomic version, except for 1.0.0 alphas.
+     * - Setting it is an error if [mavenGroup] has an atomic version, unless it is a 1.0.0 alpha
+     *   that differs from that version.
      */
     abstract val mavenVersion: Property<Version>
 
@@ -189,10 +190,6 @@ abstract class AndroidXExtension(
     override val kotlinBomVersion: Provider<String>
         get() = kotlinTarget.map { project.getVersionByName(it.catalogVersion) }
 
-    companion object {
-        const val DEFAULT_UNSPECIFIED_VERSION = "unspecified"
-    }
-
     /** List of documentation samples projects for this project. */
     abstract val samplesProjects: SetProperty<Project>
 
@@ -225,6 +222,13 @@ abstract class AndroidXExtension(
     }
 
     val usePlatformSpecificCacheForJvmTests: Property<Boolean> =
+        project.objects.property<Boolean>().convention(false)
+
+    /**
+     * Temporary property to enable writing the `receiver` pseudo-modifier for receiver parameters
+     * in API signature files (b/508307067).
+     */
+    val metalavaIncludeReceiverKeyword: Property<Boolean> =
         project.objects.property<Boolean>().convention(false)
 
     /** Sets the minimum supported version of Gradle for this Gradle plugin */

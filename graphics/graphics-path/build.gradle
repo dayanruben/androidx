@@ -29,7 +29,6 @@ plugins {
 
 dependencies {
 
-    implementation("androidx.core:core:1.12.0")
     implementation("androidx.collection:collection:1.5.0")
 
     testImplementation(libs.junit)
@@ -96,4 +95,5 @@ androidx {
     inceptionYear = "2022"
     description = "Query segment data for android.graphics.Path objects"
     enableRobolectric()
+    metalavaIncludeReceiverKeyword = true
 }

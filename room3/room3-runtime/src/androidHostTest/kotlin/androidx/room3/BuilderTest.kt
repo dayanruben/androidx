@@ -35,6 +35,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verifyNoInteractions
 
 @RunWith(JUnit4::class)
 class BuilderTest {
@@ -353,6 +354,7 @@ class BuilderTest {
         assertThat(config.name).isNull()
         assertThat(config.allowMainThreadQueries).isFalse()
         assertThat(config.journalMode).isEqualTo(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+        verifyNoInteractions(context)
     }
 
     @Test
@@ -512,6 +514,13 @@ class BuilderTest {
             }
             .hasMessageThat()
             .isEqualTo("Number of writers must be greater than 0")
+    }
+
+    @Test
+    fun setConnectionPoolTimeout_default() {
+        val myDb = databaseBuilder<TestDatabase>("test.db").build()
+        assertThat(myDb.getConfiguration().connectionPoolTimeout).isEqualTo(30.seconds)
+        myDb.close()
     }
 
     @Test

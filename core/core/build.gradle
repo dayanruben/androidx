@@ -85,7 +85,6 @@ dependencies {
     testImplementation(libs.testExtJunit)
     testImplementation(libs.testCore)
     testImplementation(libs.testRunner)
-    testImplementation(libs.testRules)
     testImplementation(libs.truth)
     testImplementation(project(":internal-testutils-truth"))
 }
@@ -123,4 +122,5 @@ androidx {
     failOnDeprecationWarnings = false
     enableRobolectric()
     samples(project(":core:core:core-samples"))
+    metalavaIncludeReceiverKeyword = true
 }

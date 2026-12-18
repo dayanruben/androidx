@@ -16,6 +16,7 @@
 
 package androidx.compose.remote.creation.compose.state
 
+import androidx.annotation.CheckResult
 import androidx.annotation.IntDef
 import androidx.annotation.RestrictTo
 import androidx.compose.remote.core.operations.NamedVariable
@@ -31,6 +32,8 @@ import androidx.compose.remote.core.operations.TimeAttribute
 import androidx.compose.remote.core.operations.Utils
 import androidx.compose.remote.core.operations.Utils.asNan
 import androidx.compose.remote.core.operations.utilities.AnimatedFloatExpression
+import androidx.compose.remote.creation.compose.action.RemoteAction
+import androidx.compose.remote.creation.compose.action.SetValueAction
 import androidx.compose.remote.creation.compose.capture.RemoteComposeCreationState
 import androidx.compose.remote.document.MaybeVariableFloat
 import androidx.compose.remote.document.RemoteFloatId
@@ -247,7 +250,7 @@ public sealed interface RemoteFloat : RemoteValue<Float> {
         /**
          * Creates a named [RemoteFloat] with an initial value. This allows referring to a float by
          * a symbolic name in the remote document. Named remote floats can be set via
-         * AndroidRemoteContext.setNamedFloat.
+         * `AndroidRemoteContext.setNamedFloat`.
          *
          * @param name The name of the remote float.
          * @param defaultValue The initial value of the remote float.
@@ -274,7 +277,7 @@ public sealed interface RemoteFloat : RemoteValue<Float> {
         /**
          * Creates a named [RemoteFloat] with an initial [defaultValue]. This allows referring to a
          * float by a symbolic name in the remote document. Named remote floats can be set via
-         * AndroidRemoteContext.setNamedFloat.
+         * `AndroidRemoteContext.setNamedFloat`.
          *
          * @param name A unique name to identify this state within its [domain].
          * @param defaultValue The initial [RemoteFloat] value or expression of the named float.
@@ -714,8 +717,10 @@ internal fun unaryOp(
     directEval: (Float) -> Float,
 ): RemoteFloat = FloatPeepholeOptimizer.simplifyUnaryOp(op, a, directEval)
 
-internal abstract class BaseRemoteFloat(cacheKey: RemoteStateCacheKey) :
-    BaseRemoteValue<Float>(cacheKey), RemoteFloat {
+internal abstract class BaseRemoteFloat(
+    cacheKey: RemoteStateCacheKey,
+    isMutable: Boolean = false,
+) : BaseRemoteValue<Float>(cacheKey, isMutable), RemoteFloat {
     override val equalityType: KClass<*>
         get() = RemoteFloat::class
 
@@ -1361,18 +1366,32 @@ public fun yearForReference(referenceEpochMillis: RemoteLong): RemoteFloat {
     }
 }
 
+/** Supplies the [RemoteFloatId] backing a [MutableRemoteFloat]. */
 internal fun interface FloatIdProvider {
     fun provide(creationState: RemoteComposeCreationState): RemoteFloatId
 }
 
 /**
- * A mutable implementation of [RemoteFloat]. It also implements [MutableRemoteValue<Float>].
+ * A mutable implementation of [RemoteFloat] whose value can be updated at runtime (for example, via
+ * [setValueAction]).
  *
  * Distinct [MutableRemoteFloat] instances represent separate mutable variables and compare by
  * identity with `==`.
  */
 @Stable
-public sealed interface MutableRemoteFloat : RemoteFloat, MutableRemoteValue<Float> {
+public sealed interface MutableRemoteFloat : RemoteFloat {
+    /**
+     * Creates a [RemoteAction] that updates this [MutableRemoteFloat] to [updatedValue] when
+     * executed.
+     *
+     * The returned [RemoteAction] must be attached to an event handler to take effect.
+     *
+     * @sample androidx.compose.remote.creation.compose.samples.SetValueActionSample
+     * @param updatedValue The new [RemoteFloat] value to assign when the action runs.
+     * @return A [RemoteAction] representing the value change.
+     */
+    @CheckResult @Stable public fun setValueAction(updatedValue: RemoteFloat): RemoteAction
+
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     public companion object {
         /**
@@ -1403,11 +1422,14 @@ public sealed interface MutableRemoteFloat : RemoteFloat, MutableRemoteValue<Flo
 private class MutableRemoteFloatImpl(
     cacheKey: RemoteStateCacheKey,
     private val idProvider: FloatIdProvider,
-) : BaseRemoteFloat(cacheKey), MutableRemoteFloat {
+) : BaseRemoteFloat(cacheKey, isMutable = true), MutableRemoteFloat {
     constructor(id: Int) : this(cacheKey = RemoteStateIdKey(id), idProvider = { RemoteFloatId(id) })
 
     override val constantValueOrNull: Float?
         get() = null
+
+    override fun setValueAction(updatedValue: RemoteFloat): RemoteAction =
+        SetValueAction(this, updatedValue)
 
     override fun adaptToType(candidate: RemoteValue<*>): RemoteValue<*> =
         if (candidate is MutableRemoteFloat) candidate else this

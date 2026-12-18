@@ -16,13 +16,16 @@
 
 package androidx.ink.authoring.internal
 
+import android.content.pm.ActivityInfo
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.RenderNode
 import android.hardware.HardwareBuffer
 import android.os.Build
@@ -112,6 +115,8 @@ internal class CanvasInProgressStrokesRenderHelperV33<
 
     private var currentViewport: Viewport? = null
 
+    private var colorSpaceOverride: ColorSpace? = null
+
     /**
      * Serializes updates to [handoffsPausedByViewport] with
      * [InProgressStrokesRenderHelper.Callback.pauseStrokeCohortHandoffs] and
@@ -143,6 +148,35 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             @UiThread
             override fun onViewAttachedToWindow(v: View) {
                 renderThreadExecutorProvider.acquire()
+                // On some wide-color-gamut displays, Hardware Composer shifts translucent sRGB
+                // front-buffer overlays relative to HWUI (b/566162789, b/595282463, b/298028031).
+                // Request Display P3 on both the host window and the front-buffer renderer/layers
+                // so they stay in the same color space.
+                //
+                // Note: Mutating `window.colorMode` is a hack because the host Window is owned by
+                // the client rather than this library, and switching modes when authoring first
+                // initializes can visibly shift existing screen colors on some devices. We do this
+                // anyway for a better default experience (matching public KDoc guidance to
+                // initialize eagerly or configure the Activity window upfront), while preserving
+                // COLOR_MODE_HDR and leaving the front buffer unchanged if the host window cannot
+                // be matched or does not enter wide-color-gamut mode.
+                colorSpaceOverride = null
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                        mainView.display?.isWideColorGamut == true
+                ) {
+                    WindowFinder.findWindow(mainView)?.let { window ->
+                        if (
+                            window.colorMode != ActivityInfo.COLOR_MODE_HDR &&
+                                window.context.resources.configuration.isScreenWideColorGamut
+                        ) {
+                            window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+                        }
+                        if (window.isWideColorGamut) {
+                            colorSpaceOverride = ColorSpace.get(ColorSpace.Named.DISPLAY_P3)
+                        }
+                    }
+                }
                 mainView.addView(
                     surfaceView,
                     ViewGroup.LayoutParams(
@@ -156,6 +190,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             @UiThread
             override fun onViewDetachedFromWindow(v: View) {
                 onViewHiddenOrNoBounds()
+                colorSpaceOverride = null
                 surfaceView.holder.removeCallback(surfaceListener)
                 mainView.removeView(surfaceView)
                 renderThreadExecutorProvider.release()
@@ -202,9 +237,8 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         }
 
     /**
-     * Used for a call to [RenderNode.setUseCompositingLayer] and [Canvas.drawRenderNode] to
-     * overwrite the contents of the front buffer with the offscreen frame buffer (limited to the
-     * clip region).
+     * Used with [Canvas.saveLayer] to overwrite the modified region of the front buffer with the
+     * offscreen layer contents.
      */
     private val offScreenFrameBufferPaint = createPaintForUnscaledBlit()
 
@@ -228,8 +262,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
     override fun executeOnRenderThread(runnable: Runnable) {
         assertOnUiThread()
         // Since this function is test-only, hard crash when there's not a currentViewport rather
-        // than
-        // implement some sort of queueing mechanism.
+        // than implement some sort of queueing mechanism.
         checkNotNull(currentViewport).executeOnRenderThread(runnable)
     }
 
@@ -239,7 +272,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
     }
 
     @WorkerThread
-    override fun prepareToDrawInModifiedRegion(modifiedRegionInMainView: MutableBox) {
+    override fun prepareToDrawInModifiedRegion(modifiedRegionInMainView: MutableBox?) {
         currentViewport?.prepareToDrawInModifiedRegion(modifiedRegionInMainView)
     }
 
@@ -300,7 +333,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         val oldViewport = currentViewport
         val newBounds = getNewBoundsIfChanged(oldViewport?.bounds, width, height) ?: return
         oldViewport?.discard()
-        val newViewport = Viewport(newBounds)
+        val newViewport = Viewport(newBounds, colorSpaceOverride)
         currentViewport = newViewport
         // If any calls to requestDraw came in before there was a viewport, process them now.
         if (deferredDrawCalls.getAndDecrementIfPositive() > 0) {
@@ -332,7 +365,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         return Bounds(newWidth, newHeight, transformHint)
     }
 
-    private inner class Viewport(val bounds: Bounds) {
+    private inner class Viewport(val bounds: Bounds, private val colorSpaceOverride: ColorSpace?) {
 
         private val renderThreadExecutor = renderThreadExecutorProvider.acquire()
 
@@ -367,10 +400,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                 var drawingTo: BufferData? = null
                 var frontBufferCanvas: Canvas? = null
                 val scratchRect = Rect()
-                /**
-                 * Only valid from [prepareToDrawInModifiedRegion] to [afterDrawInModifiedRegion].
-                 */
-                var offScreenCanvas: Canvas? = null
+                val scratchRectF = RectF()
             }
 
         private val frontBufferIncrementalRenderCallback =
@@ -406,24 +436,21 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                     .obtainRenderRequest()
                     .preserveContents(true)
                     .setTransformFromBounds(bounds)
+                    .applyColorSpaceOverride()
                     .drawAsyncAndCloseFenceWrapper(renderThreadExecutor) { renderResult ->
                         // This must be done before the check for discarded. That ensures that if
-                        // the check
-                        // below returns false, a subequent call to discard() will be able to clean
-                        // up the
-                        // state. (If the check below returns true, we ensure it's cleaned up here.)
+                        // the check below returns false, a subequent call to discard() will be able
+                        // to clean up the state. (If the check below returns true, we ensure it's
+                        // cleaned up here.)
                         check(buffersState.getAndSet(initialState) == null) {
                             "BuffersState was not null when initializing the first viewport."
                         }
                         if (discarded.get()) {
                             // If we're in this block, discard() has definitely started and maybe
-                            // (probably)
-                            // finished. But we still have to consider the interleaving where
-                            // discard() is just
-                            // beyond setting discarded to true but has not yet kicked off the
-                            // cleanup by setting
-                            // buffersState to null. So whichever place gets to that first does the
-                            // cleanup.
+                            // (probably) finished. But we still have to consider the interleaving
+                            // where discard() is just beyond setting discarded to true but has not
+                            // yet kicked off the cleanup by setting buffersState to null. So
+                            // whichever place gets to that first does the cleanup.
                             buffersState.getAndSet(null)?.let { cleanupRendererState(it) }
                             return@drawAsyncAndCloseFenceWrapper
                         }
@@ -435,9 +462,8 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                                         override fun onTransactionCommitted() {
                                             if (discarded.get()) return
                                             // Some draws might have been interrupted by
-                                            // buffersState not being set yet,
-                                            // so give a chance to kick off if pending. That state
-                                            // is managed by the
+                                            // buffersState not being set yet, so give a chance to
+                                            // kick off if pending. That state is managed by the
                                             // render thread.
                                             if (deferredDrawCalls.getAndDecrementIfPositive() > 0) {
                                                 // Just kick off one, it will chain another if
@@ -445,13 +471,11 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                                                 handleDraw()
                                             }
                                             // This clears the inactive buffer to transparent and
-                                            // moves it on screen on
-                                            // top of the active buffer, ready for a seamless
-                                            // handoff. The same logic is
-                                            // used here for initial setup as is used when a handoff
-                                            // happens and the new
-                                            // inactive buffer (the previous active buffer) is made
-                                            // ready for use again.
+                                            // moves it on screen on top of the active buffer, ready
+                                            // for a seamless handoff. The same logic is used here
+                                            // for initial setup as is used when a handoff happens
+                                            // and the new inactive buffer (the previous active
+                                            // buffer) is made ready for use again.
                                             onInactiveBufferHidden()
                                         }
                                     },
@@ -471,36 +495,18 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         }
 
         // This runnable is used per-frame (not just per-handoff), so caching to avoid allocation of
-        // a
-        // method reference each time.
+        // a method reference each time.
         private val handleDrawRunnable = Runnable { handleDraw() }
 
         fun createBufferData(bufferNumber: Int): BufferData {
             val renderer = createRenderer()
             val debugName = createDebugName(bufferNumber)
-            // The actual draw instructions go into the offscreen RenderNode, while the front buffer
-            // RenderNode simply copies the contents of the content RenderNode but with the
-            // appropriate
-            // clip rectangle applied to ensure that the copy is only of the modified part of the
-            // buffer.
-            val offScreenRenderNode =
-                createRenderNode("$debugName-OffScreen").apply {
-                    setHasOverlappingRendering(true)
-                    // The Paint ensures that the contents of the offscreen frame buffer will
-                    // replace the
-                    // contents of the front buffer (restricted to the clip region).
-                    setUseCompositingLayer(
-                        /* forceToLayer= */ true,
-                        /* paint= */ offScreenFrameBufferPaint,
-                    )
-                }
             val frontBufferRenderNode = createRenderNode("$debugName-Front")
             renderer.setContentRoot(frontBufferRenderNode)
             return BufferData(
                 SurfaceControlCompat.Builder().setName(debugName).setParent(surfaceView).build(),
                 renderer,
                 frontBufferRenderNode,
-                offScreenRenderNode,
             )
         }
 
@@ -528,10 +534,8 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             val sc = bufferData.surfaceControl
             setVisibility(sc, true)
             // Pass the initial render SyncFence here to ensure that the buffer doesn't appear on
-            // screen
-            // until it has been cleared, just in case it contains garbage data (apparently may
-            // happen on
-            // certain devices).
+            // screen until it has been cleared, just in case it contains garbage data (apparently
+            // may happen on certain devices).
             setBuffer(sc, hardwareBuffer, initialRenderFence)
             setLayer(sc, nextBufferLayer.getAndIncrement())
             setFrameRate(
@@ -543,6 +547,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             setPosition(sc, 0F, 0F)
 
             setTransformFromBounds(sc, bounds)
+            colorSpaceOverride?.let { setDataSpace(sc, it.dataSpace) }
 
             return this
         }
@@ -558,6 +563,9 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             apply {
                 bounds.rendererTransform?.let { setBufferTransform(it) }
             }
+
+        private fun CanvasBufferedRenderer.RenderRequest.applyColorSpaceOverride() =
+            colorSpaceOverride?.let { setColorSpace(it) } ?: this
 
         fun assertOnRenderThread() {
             check(renderThreadExecutor.onThread()) {
@@ -599,16 +607,14 @@ internal class CanvasInProgressStrokesRenderHelperV33<
 
             renderThreadState.frontBufferCanvas = frontBufferCanvas
             // Front-buffered renders run asynchronously between VSyncs, so use the current system
-            // time.
-            // Any future frame-time or presentation-time heuristic for front-buffered draws can be
-            // computed here on the render thread.
+            // time. Any future frame-time or presentation-time heuristic for front-buffered draws
+            // can be computed here on the render thread.
             callback.onDraw(getSystemElapsedTimeNanos())
             renderThreadState.frontBufferCanvas = null
 
             callback.onDrawComplete()
             // Check that the save/restore count is balanced, if we haven't bailed out of the draw
-            // early
-            // due to the view being discarded.
+            // early due to the view being discarded.
             check(discarded.get() || frontBufferCanvas.saveCount == originalSaveCount) {
                 "Unbalanced saves and restores. Expected save count of $originalSaveCount, " +
                     "got ${frontBufferCanvas.saveCount}."
@@ -620,6 +626,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                 .obtainRenderRequest()
                 .preserveContents(true)
                 .setTransformFromBounds(bounds)
+                .applyColorSpaceOverride()
                 .drawAsyncAndCloseFenceWrapper(
                     renderThreadExecutor,
                     frontBufferIncrementalRenderCallback,
@@ -632,28 +639,19 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             val state = buffersState.get() ?: return
             val activeBuffer = state.active
             // A handoff may have occurred while this front buffer render was still in progress.
-            // Only
-            // apply the new buffer to the active layer if it was the layer that this draw was
-            // actually
-            // initiated for. Applying the inactive layer's buffer to the active layer will cause
-            // visual
-            // inconsistencies. And we're better off not applying this transaction to the inactive
-            // layer,
-            // as there may be a transaction in progress to hide the inactive buffer in sync with
-            // HWUI
-            // rendering, and this transaction might interfere with that one which would cause a
-            // flicker.
-            // It's more likely that the inactive layer is already off screen anyway, but don't risk
-            // the
-            // flicker.
+            // Only apply the new buffer to the active layer if it was the layer that this draw was
+            // actually initiated for. Applying the inactive layer's buffer to the active layer will
+            // cause visual inconsistencies. And we're better off not applying this transaction to
+            // the inactive layer, as there may be a transaction in progress to hide the inactive
+            // buffer in sync with HWUI rendering, and this transaction might interfere with that
+            // one which would cause a flicker. It's more likely that the inactive layer is already
+            // off screen anyway, but don't risk the flicker.
             if (renderThreadState.drawingTo == activeBuffer) {
                 val sc = activeBuffer.surfaceControl
                 commitTransaction {
                     // For an incremental render like this, don't wait on a fence to show the buffer
-                    // - get it
-                    // in place for the display to read from it as soon as possible, so the render
-                    // races the
-                    // scanline.
+                    // - get it in place for the display to read from it as soon as possible, so the
+                    // render races the scanline.
                     setBuffer(sc, hardwareBuffer, fence = null).setTransformFromBounds(sc, bounds)
                 }
             }
@@ -666,60 +664,63 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         }
 
         @WorkerThread
-        fun prepareToDrawInModifiedRegion(modifiedRegionInMainView: MutableBox) {
-            val frontBufferRenderNode =
-                checkNotNull(renderThreadState.drawingTo).frontBufferRenderNode
+        fun prepareToDrawInModifiedRegion(modifiedRegionInMainView: MutableBox?) {
             // Can only prepare to render during Callback.onDraw.
             val frontBufferCanvas = checkNotNull(renderThreadState.frontBufferCanvas)
             // Save the previous clip state. Restored in `afterDrawInModifiedRegion`.
             frontBufferCanvas.save()
 
-            val offScreenRenderNode = checkNotNull(renderThreadState.drawingTo).offScreenRenderNode
-            val offScreenCanvas = offScreenRenderNode.beginRecording()
-            offScreenCanvas.save()
-            renderThreadState.offScreenCanvas = offScreenCanvas
+            val layerBounds =
+                if (modifiedRegionInMainView != null) {
+                    // Set the clip and layer bounds to only apply changes to the modified region.
+                    // Clip uses integers, so round floats in a way that makes sure the entire
+                    // updated region is captured. For the starting point (smallest values) round
+                    // down, and for the ending point (largest values) round up. Pad the region a
+                    // bit to avoid potential rounding errors leading to stray artifacts.
+                    renderThreadState.scratchRect.set(
+                        /* left = */ floor(modifiedRegionInMainView.xMin)
+                            .toInt()
+                            .coerceAtLeast(Int.MIN_VALUE + CLIP_REGION_OUTSET_PX) -
+                            CLIP_REGION_OUTSET_PX,
+                        /* top = */ floor(modifiedRegionInMainView.yMin)
+                            .toInt()
+                            .coerceAtLeast(Int.MIN_VALUE + CLIP_REGION_OUTSET_PX) -
+                            CLIP_REGION_OUTSET_PX,
+                        /* right = */ ceil(modifiedRegionInMainView.xMax)
+                            .toInt()
+                            .coerceAtMost(Int.MAX_VALUE - CLIP_REGION_OUTSET_PX) +
+                            CLIP_REGION_OUTSET_PX,
+                        /* bottom = */ ceil(modifiedRegionInMainView.yMax)
+                            .toInt()
+                            .coerceAtMost(Int.MAX_VALUE - CLIP_REGION_OUTSET_PX) +
+                            CLIP_REGION_OUTSET_PX,
+                    )
+                    renderThreadState.scratchRectF.set(renderThreadState.scratchRect)
+                    // Clip directly on the recorded canvas rather than via RenderNode.setClipRect
+                    // (which updates a node property instead of emitting a display-list op). An
+                    // active canvas clip is required because offScreenFrameBufferPaint uses
+                    // BlendMode.SRC, which affects transparent black and therefore causes Skia to
+                    // ignore the saveLayer bounds hint and fill the current clip.
+                    frontBufferCanvas.clipRect(renderThreadState.scratchRect)
+                    renderThreadState.scratchRectF
+                } else {
+                    // Leave frontBufferCanvas unclipped (bounded by the full RenderNode) and pass
+                    // null layer bounds to redraw the entire view (e.g. when viewToWorldTransform
+                    // changes).
+                    null
+                }
 
-            // Set the clip to only apply changes to the modified region.
-            // Clip uses integers, so round floats in a way that makes sure the entire updated
-            // region
-            // is captured. For the starting point (smallest values) round down, and for the ending
-            // point
-            // (largest values) round up. Pad the region a bit to avoid potential rounding errors
-            // leading
-            // to stray artifacts.
-            renderThreadState.scratchRect.set(
-                /* left = */ floor(modifiedRegionInMainView.xMin).toInt() - CLIP_REGION_OUTSET_PX,
-                /* top = */ floor(modifiedRegionInMainView.yMin).toInt() - CLIP_REGION_OUTSET_PX,
-                /* right = */ ceil(modifiedRegionInMainView.xMax).toInt() + CLIP_REGION_OUTSET_PX,
-                /* bottom = */ ceil(modifiedRegionInMainView.yMax).toInt() + CLIP_REGION_OUTSET_PX,
-            )
-            // Make sure to set the clip region for both the off screen canvas and the front buffer
-            // canvas. The off screen canvas is where the stroke draw operations are going first, so
-            // clipping ensures that the minimum number of draw operations are being performed. And
-            // when
-            // the off screen canvas is being drawn over to the front buffer canvas, the off screen
-            // canvas
-            // only has content within the clip region, so setting the same clip region on the front
-            // buffer canvas ensures that only that region is copied over - both for performance to
-            // avoid
-            // copying an entire screen-sized buffer, but also for correctness to ensure that the
-            // retained
-            // contents of the front buffer outside of the modified region aren't cleared.
-            // Use RenderNode.setClipRect instead of Canvas.clipRect to avoid visual artifacts that
-            // were
-            // appearing with the latter.
-            frontBufferRenderNode.setClipRect(renderThreadState.scratchRect)
-            offScreenRenderNode.setClipRect(renderThreadState.scratchRect)
-
-            // Clear the updated region of the offscreen frame buffer rather than the front buffer
-            // because
-            // the entire updated region will be copied from the former to the latter anyway. This
-            // way,
-            // the clear and draw operations will appear as one data-copying operation to the front
-            // buffer, rather than as two separate operations. As two separate operations, the time
-            // between the two can be visible due to scanline racing, which can cause parts of the
-            // background to peek through the content being rendered.
-            offScreenCanvas.drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
+            // Draw into a transparent offscreen layer bounded to layerBounds (or the full view when
+            // null) and overwrite the front buffer with BlendMode.SRC on restore() so clear and
+            // draw land together during scanline racing rather than letting the background briefly
+            // show through.
+            //
+            // Use Canvas.saveLayer rather than a child RenderNode with setUseCompositingLayer:
+            // HWUI's HardwareBufferRenderer leaves SkiaPipeline's surface color space at sRGB even
+            // when the RenderRequest uses Display P3, clamping out-of-sRGB colors on RenderNode
+            // compositing layers (b/595281656, b/434726792). SkCanvas.saveLayer inherits the target
+            // buffer's color space.
+            frontBufferCanvas.saveLayer(layerBounds, offScreenFrameBufferPaint)
         }
 
         @WorkerThread
@@ -727,7 +728,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             inProgressShape: InProgressShapeT,
             strokeToMainViewTransform: Matrix,
         ) {
-            val canvas = checkNotNull(renderThreadState.offScreenCanvas)
+            val canvas = checkNotNull(renderThreadState.frontBufferCanvas)
             canvas.withMatrix(strokeToMainViewTransform) {
                 renderer.draw(canvas, inProgressShape, strokeToMainViewTransform)
             }
@@ -736,41 +737,20 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         @WorkerThread
         fun afterDrawInModifiedRegion() {
             // Can only finalize rendering during Callback.onDraw.
-            val frontBufferRenderNode =
-                checkNotNull(renderThreadState.drawingTo).frontBufferRenderNode
             val frontBufferCanvas = checkNotNull(renderThreadState.frontBufferCanvas)
-            val offScreenRenderNode = checkNotNull(renderThreadState.drawingTo).offScreenRenderNode
-            val offScreenCanvas = checkNotNull(renderThreadState.offScreenCanvas)
 
-            // Clear the masked area in the offscreen frame buffer rather than the front buffer to
-            // avoid
+            // Clear the masked area in the offscreen layer rather than the front buffer to avoid
             // scanline racing artifacts where content "behind" the mask is temporarily visible. If
-            // the
-            // masked area was cleared in the front buffer, then these artifacts can happen if the
-            // front
-            // buffer was read out to the display after the stroke content was drawn but before the
-            // masked
-            // area was cleared.
-            maskPath?.let { offScreenCanvas.drawPath(it, maskPaint) }
+            // the masked area was cleared in the front buffer, then these artifacts can happen if
+            // the front buffer was read out to the display after the stroke content was drawn but
+            // before the masked area was cleared.
+            maskPath?.let { frontBufferCanvas.drawPath(it, maskPaint) }
 
-            // Previously saved in `prepareToDrawInModifiedRegion`.
-            offScreenCanvas.restore()
+            // Composite the layer created in `prepareToDrawInModifiedRegion` onto the front buffer
+            // with BlendMode.SRC within the active clip rect.
+            frontBufferCanvas.restore()
 
-            offScreenRenderNode.endRecording()
-            check(offScreenRenderNode.hasDisplayList())
-
-            // offScreenRenderNode is configured with BlendMode=SRC so that drawRenderNode replaces
-            // the
-            // contents of the front buffer with the contents of the off screen frame buffer, within
-            // the
-            // clip bounds set in `prepareToDrawInModifiedRegion` above.
-            frontBufferCanvas.drawRenderNode(offScreenRenderNode)
-
-            offScreenRenderNode.setClipRect(null)
-            frontBufferRenderNode.setClipRect(null)
-            renderThreadState.offScreenCanvas = null
-
-            // Previously saved in `prepareToDrawInModifiedRegion`.
+            // Restore the pre-clip save state from `prepareToDrawInModifiedRegion`.
             frontBufferCanvas.restore()
         }
 
@@ -788,38 +768,32 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             }
 
             // Pause handoffs until the current buffer is fully off screen and cleared, because if
-            // the
-            // contents of the next buffer also need to be handed off then there will be no buffer
-            // to
-            // draw new inputs.
+            // the contents of the next buffer also need to be handed off then there will be no
+            // buffer to draw new inputs.
             pauseHandoffsForViewport(this)
 
             // The inactive buffer can't be cleared immediately in addTransactionCommittedListener
-            // because
-            // that's called when the transaction is committed, not when the result is actually
-            // displayed.
+            // because that's called when the transaction is committed, not when the result is
+            // actually displayed.
             //
             // TODO: b/474652729 - Use
-            // SurfaceControlCompat.Transaction.addTransactionCompletedListener
-            // instead once that is implemented.
+            //   SurfaceControlCompat.Transaction.addTransactionCompletedListener instead once that
+            //   is implemented.
             //
             // The delay time is practically guaranteed to be long enough for the previously active
             // buffer to be hidden, so that it can be safely cleared and moved back on screen. This
-            // should
-            // only take about 1-5 vsync periods to get through the HWUI pipeline, which with a 60Hz
-            // display refresh rate is about 16-80ms. But with the approach of this RenderHelper
-            // using two
-            // front buffers, there is limited benefit to making this time as tight as possible,
-            // since it
-            // doesn't delay the next inputs from being drawn, it just prevents another handoff from
-            // occurring until this timer fires to consider the current handoff to be completed. If
-            // Android offered a callback/fence to indicate when a particular transaction has been
-            // presented to the display, then this delay could be based on that for tighter timing.
+            // should only take about 1-5 vsync periods to get through the HWUI pipeline, which with
+            // a 60Hz display refresh rate is about 16-80ms. But with the approach of this
+            // RenderHelper using two front buffers, there is limited benefit to making this time as
+            // tight as possible, since it doesn't delay the next inputs from being drawn, it just
+            // prevents another handoff from occurring until this timer fires to consider the
+            // current handoff to be completed. If Android offered a callback/fence to indicate when
+            // a particular transaction has been presented to the display, then this delay could be
+            // based on that for tighter timing.
             val sc = state.active.surfaceControl
             // Do not close this transaction immediately after commitTransactionOnDraw: on Android
-            // 13
-            // (API 33), ViewRootImpl.applyTransactionOnDraw captures the Transaction for an async
-            // render-thread callback, so closing it early causes a native null-pointer crash.
+            // 13 (API 33), ViewRootImpl.applyTransactionOnDraw captures the Transaction for an
+            // async render-thread callback, so closing it early causes a native null-pointer crash.
             SurfaceControlCompat.Transaction()
                 .setVisibility(sc, false)
                 .setBuffer(sc, null)
@@ -839,8 +813,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                 .commitTransactionOnDraw(rootSurfaceControl)
             // Since the inactive buffer is ready for drawing right away, we can start drawing on it
             // immediately. So swap the active and inactive buffers in the state, hand off the
-            // cohort, and
-            // allow drawing to resume right away.
+            // cohort, and allow drawing to resume right away.
             val newState =
                 BuffersState(
                     active = state.inactive,
@@ -848,13 +821,10 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                     inactiveIsReady = false,
                 )
             // The buffers state should not change between where it is retrieved above and here.
-            // Exactly
-            // one handoff gets triggered here and further handoffs are blocked until the inactive
-            // buffer
-            // is ready again, so this can't be interrupted by the callback posted by
-            // onInactiveBufferHidden. And it can't be interrupted by a discard() call, as that's
-            // also on
-            // the UI thread.
+            // Exactly one handoff gets triggered here and further handoffs are blocked until the
+            // inactive buffer is ready again, so this can't be interrupted by the callback posted
+            // by onInactiveBufferHidden. And it can't be interrupted by a discard() call, as that's
+            // also on the UI thread.
             check(buffersState.getAndSet(newState) == state) {
                 "Buffers state should not change during a handoff on the UI thread."
             }
@@ -873,10 +843,8 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                 "This should only be called once, after the inactive buffer has been hidden."
             }
             // Clear the inactive layer now that it's safely off screen. Do this manually rather
-            // than with
-            // a simple render request with preserveContents(false), as the lack of a recorded
-            // drawing
-            // operation prevents the clear from completing fully.
+            // than with a simple render request with preserveContents(false), as the lack of a
+            // recorded drawing operation prevents the clear from completing fully.
             state.inactive.frontBufferRenderNode.apply {
                 beginRecording().drawColor(Color.TRANSPARENT, BlendMode.CLEAR)
                 endRecording()
@@ -885,15 +853,13 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                 .obtainRenderRequest()
                 .preserveContents(true) // Clearing manually above.
                 .setTransformFromBounds(bounds)
+                .applyColorSpaceOverride()
                 .drawAsyncAndCloseFenceWrapper(renderThreadExecutor) { renderResult ->
                     if (discarded.get()) return@drawAsyncAndCloseFenceWrapper
                     // Passing renderResult.fence to setBuffer in this transaction makes sure the
-                    // inactive
-                    // buffer can't show again until the clear operation has fully completed. If it
-                    // shows
-                    // too soon when it still has content, there would be a partial or complete
-                    // double-draw
-                    // flicker.
+                    // inactive buffer can't show again until the clear operation has fully
+                    // completed. If it shows too soon when it still has content, there would be a
+                    // partial or complete double-draw flicker.
                     commitTransaction {
                         setAndShow(state.inactive, renderResult.hardwareBuffer, renderResult.fence)
                             .addTransactionCommittedListener(
@@ -913,10 +879,10 @@ internal class CanvasInProgressStrokesRenderHelperV33<
                                         // * discarded.getAndSet(true) in discard()
                                         // * buffersState.getAndSet(null) in discard()
                                         // * buffersState.compareAndSet below
+                                        //
                                         // So if the state is not as expected, double-check
-                                        // discarded.get(), return
-                                        // early if discarded, and only throw if that's not the
-                                        // case.
+                                        // discarded.get(), return early if discarded, and only
+                                        // throw if that's not the case.
                                         if (!buffersState.compareAndSet(state, newState)) {
                                             check(discarded.get()) {
                                                 "Buffers state should not change during a handoff on the render thread " +
@@ -938,10 +904,8 @@ internal class CanvasInProgressStrokesRenderHelperV33<
             if (discarded.getAndSet(true)) return
             val state = buffersState.getAndSet(null) ?: return
             // Don't call state.cleanup() right away, as its layers should be hidden first. And
-            // don't shut
-            // down renderThreadExecutor until the state is cleaned up, otherwise the callback that
-            // cleans
-            // up the state won't be able to run.
+            // don't shut down renderThreadExecutor until the state is cleaned up, otherwise the
+            // callback that cleans up the state won't be able to run.
             commitTransaction {
                 unsetAndHide(state.active)
                     .unsetAndHide(state.inactive)
@@ -1105,12 +1069,10 @@ internal class CanvasInProgressStrokesRenderHelperV33<
         val surfaceControl: SurfaceControlCompat,
         val renderer: CanvasBufferedRenderer,
         val frontBufferRenderNode: RenderNode,
-        val offScreenRenderNode: RenderNode,
     ) {
         fun cleanup() {
             renderer.close()
             frontBufferRenderNode.discardDisplayList()
-            offScreenRenderNode.discardDisplayList()
             surfaceControl.release()
         }
     }
@@ -1193,8 +1155,7 @@ internal class CanvasInProgressStrokesRenderHelperV33<
 
         override fun shutdown() {
             // This should only be called for the render thread executor, which needs to be cleaned
-            // up
-            // with the view.
+            // up with the view.
             check(thread != Looper.getMainLooper().thread)
             stopped.getAndSet(true)
             // Quitting the looper will also cause the thread to exit.

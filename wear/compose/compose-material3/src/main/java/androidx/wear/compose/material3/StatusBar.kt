@@ -34,6 +34,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.compositionLocalWithComputedDefaultOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -221,12 +222,13 @@ internal class StatusBarCoordinatorModifierNode(var suppressionCount: MutableInt
     }
 }
 
-/** Encapsulates status bar suppression and status bar visibility state for scaffold components. */
-internal class ScaffoldStatusBarState(
+/** Encapsulates status bar suppression and status bar visibility state for a container. */
+internal class StatusBarState(
     timeText: State<(@Composable () -> Unit)?>,
     unsuppressedStatusBarMode: State<StatusBarMode>,
     isSupported: State<Boolean>,
-    parentStatusBarState: State<ScaffoldStatusBarState?>,
+    parentStatusBarState: State<StatusBarState?>,
+    private val suppressWhenStandalone: State<Boolean> = mutableStateOf(false),
 ) {
     // Ref-counts active Modifier.suppressStatusBar() nodes (both on the scaffold itself and
     // on descendant components like DatePicker, Stepper, etc.) attached during layout.
@@ -235,6 +237,21 @@ internal class ScaffoldStatusBarState(
     val isSuppressed: State<Boolean> = derivedStateOf {
         suppressionCount.intValue > 0 || (parentStatusBarState.value?.isSuppressed?.value == true)
     }
+
+    /**
+     * Whether this container should suppress the physical window status bar when rendered
+     * standalone (outside an [AppScaffold]).
+     *
+     * Modal containers such as [Dialog] always suppress the status bar on their own window
+     * ([suppressWhenStandalone] = `true`), whereas standalone scaffolds only suppress when
+     * [Modifier.suppressStatusBar] is active ([isSuppressed]).
+     *
+     * Reading this property observes snapshot state ([suppressWhenStandalone], and [isSuppressed]
+     * when [suppressWhenStandalone] is `false`), so callers should keep reads deferred rather than
+     * reading eagerly during composition.
+     */
+    val isStandaloneSuppressed: Boolean
+        get() = suppressWhenStandalone.value || isSuppressed.value
 
     val showStatusBar: State<Boolean> = derivedStateOf {
         isSupported.value &&
@@ -258,28 +275,33 @@ internal class ScaffoldStatusBarState(
 }
 
 /**
- * Remembers a unified [ScaffoldStatusBarState] managing suppression count, effective status bar
- * visibility, silenced or inherited time text, and the ancestor [statusBarCoordinator] modifier.
+ * Remembers a unified [StatusBarState] managing suppression count, effective status bar visibility,
+ * silenced or inherited time text, and the ancestor [statusBarCoordinator] modifier.
  *
  * @param timeText The screen-level time text composable, or null if inheriting default time text.
  * @param unsuppressedStatusBarMode Resolves the [StatusBarMode] when suppression is not active.
  *   Defaults to [StatusBarMode.Inherit].
+ * @param suppressWhenStandalone Whether this container always suppresses the physical window status
+ *   bar when rendered standalone (outside an [AppScaffold]), such as modal [Dialog] windows.
  */
 @Composable
-internal fun rememberScaffoldStatusBarState(
+internal fun rememberStatusBarState(
     timeText: (@Composable () -> Unit)? = null,
     unsuppressedStatusBarMode: StatusBarMode = StatusBarMode.Inherit,
-): ScaffoldStatusBarState {
+    suppressWhenStandalone: Boolean = false,
+): StatusBarState {
     val updatedTimeText = rememberUpdatedState(timeText)
     val unsuppressedModeState = rememberUpdatedState(unsuppressedStatusBarMode)
     val isSupportedState = rememberUpdatedState(LocalStatusBarEnabled.current)
-    val parentState = rememberUpdatedState(LocalScaffoldStatusBarState.current)
+    val parentState = rememberUpdatedState(LocalStatusBarState.current)
+    val suppressWhenStandaloneState = rememberUpdatedState(suppressWhenStandalone)
     return remember {
-        ScaffoldStatusBarState(
+        StatusBarState(
             timeText = updatedTimeText,
             unsuppressedStatusBarMode = unsuppressedModeState,
             isSupported = isSupportedState,
             parentStatusBarState = parentState,
+            suppressWhenStandalone = suppressWhenStandaloneState,
         )
     }
 }
@@ -380,91 +402,30 @@ private constructor(private val viewRef: WeakReference<View>) {
 }
 
 /**
- * Drives window status bar suppression for standalone containers (such as [ScreenScaffold] or
- * [PagerScaffoldImpl] rendered without an enclosing [AppScaffold]).
+ * Drives window status bar suppression for standalone containers (such as [ScreenScaffold],
+ * [HorizontalPagerScaffold], [VerticalPagerScaffold], or [Dialog] rendered without an enclosing
+ * [AppScaffold]).
+ *
+ * [isSuppressed] is evaluated only when [LocalStatusBarEnabled] and [LocalScreenIsActive] are both
+ * `true`, avoiding unnecessary state reads, coordinator initialization, and recompositions when the
+ * system status bar overlay is disabled, the screen is inactive, or suppression is not requested.
  */
 @Composable
-internal fun StandaloneStatusBarSuppression(isSuppressed: Boolean) {
-    if (LocalStatusBarEnabled.current) {
-        val screenIsActive = LocalScreenIsActive.current
+internal fun StandaloneStatusBarSuppression(isSuppressed: () -> Boolean) {
+    if (LocalStatusBarEnabled.current && LocalScreenIsActive.current && isSuppressed()) {
         val view = LocalView.current
-        // Retrieve or instantiate the shared view-scoped coordinator for this window.
-        val coordinator = remember(view) { StandaloneStatusBarCoordinator.getOrCreate(view) }
-
-        DisposableEffect(screenIsActive, isSuppressed, coordinator) {
-            val shouldSuppress = screenIsActive && isSuppressed
-            if (shouldSuppress) {
-                // Screen is active in the foreground and requests suppression: increment ref-count.
-                coordinator.acquireSuppression()
-            }
+        DisposableEffect(view) {
+            // Retrieve or instantiate the shared view-scoped coordinator for this window and
+            // increment ref-count while the screen is active and requests suppression.
+            val coordinator = StandaloneStatusBarCoordinator.getOrCreate(view)
+            coordinator.acquireSuppression()
             onDispose {
-                if (shouldSuppress) {
-                    // Screen left composition or became unsuppressed: decrement ref-count.
-                    // If no other standalone components are suppressing, this restores the window
-                    // status bar.
-                    coordinator.releaseSuppression()
-                }
+                // Screen left composition, became inactive, or became unsuppressed: decrement
+                // ref-count. If no other standalone components are suppressing, this restores
+                // the window status bar.
+                coordinator.releaseSuppression()
             }
         }
-    }
-}
-
-/**
- * Synchronizes status bar registration for scaffolds ([ScreenScaffold] and [PagerScaffoldImpl]).
- *
- * When enclosed within an [AppScaffold], delegates status bar visibility to the parent scaffold's
- * screen content layer across screen transitions.
- *
- * When rendered standalone (no enclosing [AppScaffold]), the scaffold's
- * [StatusBarCoordinatorModifierNode] intercepts descendant [Modifier.suppressStatusBar] nodes,
- * which prevents them from falling back to standalone window orchestration. This helper coordinates
- * the physical window status bar directly via [StandaloneStatusBarSuppression] so suppression
- * properly hides the physical bar and coordinates across multiple standalone components on the same
- * window.
- */
-@Composable
-internal fun ScaffoldStatusBarRegistration(
-    scaffoldState: ScaffoldState?,
-    statusBarState: ScaffoldStatusBarState,
-) {
-    if (scaffoldState is AppScaffoldState) {
-        StatusBarRegistration(
-            showStatusBar = statusBarState.showStatusBar,
-            scaffoldState = scaffoldState,
-        )
-    } else {
-        StandaloneStatusBarSuppression(isSuppressed = statusBarState.isSuppressed.value)
-    }
-}
-
-/**
- * Registers an active status bar layer with [AppScaffoldState.screenContent]. Typically used by
- * [ScreenScaffold], [HorizontalPagerScaffold], and [VerticalPagerScaffold] to sync their status bar
- * state with the enclosing [AppScaffoldState].
- *
- * Coordinates status bar lifecycle with the scaffold, attaching [showStatusBar] state handle while
- * active and removing the status bar registration when leaving composition or becoming inactive.
- */
-@Composable
-internal fun StatusBarRegistration(
-    showStatusBar: State<Boolean>,
-    scaffoldState: ScaffoldState? = LocalScaffoldState.current,
-) {
-    val actualScaffoldState = scaffoldState as? AppScaffoldState ?: return
-    val screenIsActive = LocalScreenIsActive.current
-
-    val key = remember { Any() }
-    val viewState = rememberUpdatedState(LocalView.current)
-
-    DisposableEffect(screenIsActive, actualScaffoldState) {
-        if (screenIsActive) {
-            actualScaffoldState.screenContent.addStatusBar(
-                key = key,
-                view = viewState,
-                showStatusBar = showStatusBar,
-            )
-        }
-        onDispose { actualScaffoldState.screenContent.removeStatusBar(key) }
     }
 }
 
@@ -502,15 +463,14 @@ internal value class StatusBarMode internal constructor(internal val value: Int)
 }
 
 /**
- * CompositionLocal providing the enclosing scaffold's [ScaffoldStatusBarState].
+ * CompositionLocal providing the enclosing container's [StatusBarState].
  *
- * Used by [ScreenScaffold] and pager scaffolds to inherit status bar suppression and status bar
- * visibility from an enclosing [AppScaffold] or pager scaffold.
+ * Used by [ScreenScaffold], pager scaffolds, and [Dialog] to inherit status bar suppression and
+ * status bar visibility from an enclosing container.
  */
-internal val LocalScaffoldStatusBarState: ProvidableCompositionLocal<ScaffoldStatusBarState?> =
-    compositionLocalOf {
-        null
-    }
+internal val LocalStatusBarState: ProvidableCompositionLocal<StatusBarState?> = compositionLocalOf {
+    null
+}
 
 private const val TAG = "StatusBar"
 

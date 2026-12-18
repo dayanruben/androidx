@@ -20,6 +20,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcel
@@ -37,13 +38,13 @@ import androidx.compose.remote.creation.compose.modifier.padding
 import androidx.compose.remote.creation.compose.state.rdp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.IntSize
+import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderResult
 import androidx.glance.adaptive.appwidget.renderer.GlanceAppWidgetProfiles
 import androidx.glance.adaptive.appwidget.renderer.RemoteViewsRenderOutput
 import androidx.glance.adaptive.appwidget.renderer.remoteComposeRenderer
 import androidx.glance.adaptive.appwidget.renderer.remoteViewsRenderer
 import androidx.glance.adaptive.appwidget.selection.AppWidgetSurface
 import androidx.glance.adaptive.appwidget.selection.AppWidgetSurfaceDetector
-import androidx.glance.adaptive.core.renderer.TemplateRenderer
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 import androidx.test.core.app.ApplicationProvider
@@ -667,13 +668,87 @@ class GlanceRemoteViewsComposerTest {
 
         AppWidgetTemplateRegistry.registerDefault(
             TestTemplate::class.java,
-            TemplateRenderer { _, _ -> RemoteViewsRenderOutput(expectedRemoteViews) },
+            { _, _ -> RemoteViewsRenderOutput(expectedRemoteViews) },
         )
         val target = RenderTarget(AppWidgetSurface.MOBILE_HOME_SCREEN, GlanceSurfaceSize(200, 100))
 
         val result = composer.compose(TestTemplate(), target)
 
         assertThat(result).isSameInstanceAs(expectedRemoteViews)
+    }
+
+    @Test
+    fun compose_fromRemoteViews_forwardsApplicationContextAndSingleOrZeroSize() = runTest {
+        val wrappedComposer = GlanceRemoteViewsComposer(ContextWrapper(context), appWidgetManager)
+        val observed = mutableListOf<Pair<Context, GlanceSurfaceSize>>()
+        val produced = mutableListOf<RemoteViews>()
+        AppWidgetTemplateRegistry.register(
+            widgetName = "custom_widget",
+            templateClass = TestTemplate::class.java,
+            renderer = { _, _ ->
+                AppWidgetRenderResult.fromRemoteViews { ctx, size ->
+                    observed += ctx to size
+                    RemoteViews(ctx.packageName, android.R.layout.simple_list_item_1).also {
+                        produced += it
+                    }
+                }
+            },
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+        )
+        val nonZero = GlanceSurfaceSize(220, 110)
+        val zero = GlanceSurfaceSize(0, 0)
+
+        val firstResult =
+            wrappedComposer.compose(
+                TestTemplate(),
+                RenderTarget(AppWidgetSurface.MOBILE_HOME_SCREEN, nonZero),
+                widgetName = "custom_widget",
+            )
+        val secondResult =
+            wrappedComposer.compose(
+                TestTemplate(),
+                RenderTarget(AppWidgetSurface.MOBILE_HOME_SCREEN, zero),
+                widgetName = "custom_widget",
+            )
+
+        assertThat(observed).hasSize(2)
+        assertThat(observed[0].first).isSameInstanceAs(context.applicationContext)
+        assertThat(observed[0].second).isEqualTo(nonZero)
+        assertThat(firstResult).isSameInstanceAs(produced[0])
+        assertThat(observed[1].first).isSameInstanceAs(context.applicationContext)
+        assertThat(observed[1].second).isEqualTo(zero)
+        assertThat(secondResult).isSameInstanceAs(produced[1])
+    }
+
+    @Test
+    @Config(sdk = [31])
+    fun compose_fromRemoteViews_forwardsEverySizeInMultiSizeTarget() = runTest {
+        val observedSizes = mutableListOf<GlanceSurfaceSize>()
+        AppWidgetTemplateRegistry.register(
+            widgetName = "custom_widget",
+            templateClass = TestTemplate::class.java,
+            renderer = { _, _ ->
+                AppWidgetRenderResult.fromRemoteViews { ctx, size ->
+                    observedSizes += size
+                    RemoteViews(ctx.packageName, android.R.layout.simple_list_item_1)
+                }
+            },
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+        )
+        val portrait = GlanceSurfaceSize(160, 220)
+        val landscape = GlanceSurfaceSize(260, 120)
+
+        composer.compose(
+            TestTemplate(),
+            RenderTarget(
+                AppWidgetSurface.MOBILE_HOME_SCREEN,
+                portrait,
+                sizes = listOf(portrait, landscape),
+            ),
+            widgetName = "custom_widget",
+        )
+
+        assertThat(observedSizes).containsExactly(portrait, landscape).inOrder()
     }
 
     @Test

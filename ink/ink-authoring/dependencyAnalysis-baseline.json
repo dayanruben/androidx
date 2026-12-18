@@ -1,0 +1,12 @@
+{
+  "projectPath": ":ink:ink-authoring",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.lifecycle:lifecycle-runtime"
+      },
+      "fromConfiguration": "androidMainImplementation"
+    }
+  ]
+}

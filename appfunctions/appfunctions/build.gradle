@@ -52,7 +52,6 @@ dependencies {
     // Test dependencies
     testImplementation(libs.junit)
     testImplementation(libs.truth)
-    testImplementation(libs.testMonitor)
     testImplementation(libs.kotlinCoroutinesTest)
     testImplementation(libs.testRunner)
     testImplementation(project(":appfunctions:appfunctions-stubs"))
@@ -91,4 +90,5 @@ androidx {
     description = "Provides the core functionality to use AppFunctions."
     kotlinTarget = KotlinTarget.KOTLIN_2_3
     enableRobolectric()
+    metalavaIncludeReceiverKeyword = true
 }

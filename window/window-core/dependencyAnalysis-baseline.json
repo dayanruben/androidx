@@ -1,0 +1,12 @@
+{
+  "projectPath": ":window:window-core",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.annotation:annotation"
+      },
+      "fromConfiguration": "commonMainApi"
+    }
+  ]
+}

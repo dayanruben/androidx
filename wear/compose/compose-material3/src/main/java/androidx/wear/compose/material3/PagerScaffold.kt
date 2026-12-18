@@ -333,23 +333,19 @@ private fun PagerScaffoldImpl(
     pageIndicatorAlignment: Alignment,
     pageIndicatorAnimationSpec: AnimationSpec<Float>?,
 ) {
-    val statusBarState = rememberScaffoldStatusBarState()
+    val statusBarState = rememberStatusBarState()
     val scrollInfoProviderState = rememberUpdatedState(scrollInfoProvider)
-    val scaffoldState =
-        LocalScaffoldState.current ?: remember { ScreenScaffoldState(scrollInfoProviderState) }
+    val scaffoldState = resolveScaffoldState(scrollInfoProviderState)
 
     scaffoldState.UpdateIdlingDetectorIfNeeded()
 
-    ScreenContentRegistration(
+    scaffoldState.ScreenContentRegistration(
         timeText = statusBarState.timeText,
         scrollInfoProvider = scrollInfoProviderState,
     )
-    ScaffoldStatusBarRegistration(
-        scaffoldState = scaffoldState,
-        statusBarState = statusBarState,
-    )
+    scaffoldState.StatusBarRegistration(statusBarState)
 
-    CompositionLocalProvider(LocalScaffoldStatusBarState provides statusBarState) {
+    CompositionLocalProvider(LocalStatusBarState provides statusBarState) {
         Box(statusBarState.coordinatorModifier.then(modifier)) {
             pager()
 

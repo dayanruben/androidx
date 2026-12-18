@@ -17,14 +17,13 @@
 package androidx.glance.adaptive.appwidget
 
 import androidx.annotation.VisibleForTesting
-import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderOutput
+import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderResult
 import androidx.glance.adaptive.appwidget.selection.AppWidgetSurface
 import androidx.glance.adaptive.appwidget.templates.AppWidgetTemplateRegistration
 import androidx.glance.adaptive.appwidget.templates.list.listRegistration
 import androidx.glance.adaptive.appwidget.templates.quickactions.quickActionsRegistration
 import androidx.glance.adaptive.appwidget.templates.track.trackRegistration
 import androidx.glance.adaptive.core.renderer.TemplateRegistry
-import androidx.glance.adaptive.core.renderer.TemplateRenderer
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 
 /**
@@ -64,7 +63,7 @@ internal object AppWidgetTemplateRegistry {
     @VisibleForTesting
     fun <T : GlanceAdaptiveTemplate> registerDefault(
         templateClass: Class<T>,
-        renderer: TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderOutput>,
+        renderer: (T, AppWidgetSurface) -> AppWidgetRenderResult,
         surface: AppWidgetSurface? = null,
     ) {
         registry.registerDefault(templateClass, renderer, surface)
@@ -81,7 +80,7 @@ internal object AppWidgetTemplateRegistry {
     fun <T : GlanceAdaptiveTemplate> register(
         widgetName: String,
         templateClass: Class<T>,
-        renderer: TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderOutput>,
+        renderer: (T, AppWidgetSurface) -> AppWidgetRenderResult,
         surface: AppWidgetSurface? = null,
     ) {
         registry.registerOverride(widgetName, templateClass, renderer, surface)
@@ -108,7 +107,7 @@ internal object AppWidgetTemplateRegistry {
         data: GlanceAdaptiveTemplate,
         surface: AppWidgetSurface,
         widgetName: String? = null,
-    ): AppWidgetRenderOutput = registry.render(data, surface, widgetName)
+    ): AppWidgetRenderResult = registry.render(data, surface, widgetName)
 
     /**
      * Returns `true` if a custom renderer override is registered for [widgetName], [templateClass],

@@ -1,0 +1,12 @@
+{
+  "projectPath": ":test:uiautomator:uiautomator-shell",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.test:core"
+      },
+      "fromConfiguration": "androidMainImplementation"
+    }
+  ]
+}

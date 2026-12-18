@@ -36,12 +36,11 @@ import androidx.compose.remote.creation.compose.capture.captureSingleRemoteDocum
 import androidx.compose.remote.player.core.RemoteDocument
 import androidx.compose.remote.player.view.RemoteComposePlayer
 import androidx.compose.ui.unit.IntSize
-import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderOutput
+import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderResult
 import androidx.glance.adaptive.appwidget.renderer.GlanceAppWidgetProfiles
 import androidx.glance.adaptive.appwidget.renderer.RemoteComposeRenderOutput
 import androidx.glance.adaptive.appwidget.renderer.RemoteViewsRenderOutput
 import androidx.glance.adaptive.appwidget.selection.AppWidgetSurface
-import androidx.glance.adaptive.core.renderer.TemplateRenderer
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 import androidx.test.platform.app.InstrumentationRegistry
@@ -58,7 +57,7 @@ import kotlinx.coroutines.runBlocking
  * size, inflates the RemoteViews or plays the captured RemoteCompose document into a view laid out
  * at exactly that size, and compares the drawing with its golden in
  * platform/frameworks/support-golden. The harness knows nothing about any one template: a test
- * passes the template and the TemplateRenderer that draws it.
+ * passes the template and the renderer that draws it.
  *
  * Drawings are deterministic: on API 31 and above, colors come from the fixed M3 baseline palette
  * rather than the wallpaper's dynamic colors, the locale is US English, and the font scale is the
@@ -134,7 +133,7 @@ private const val H4_DP = 264
  */
 internal fun <T : GlanceAdaptiveTemplate> renderTemplate(
     template: T,
-    renderer: TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderOutput>,
+    renderer: (T, AppWidgetSurface) -> AppWidgetRenderResult,
     size: TierSize,
     surface: AppWidgetSurface = size.surface,
     nightMode: Boolean = false,
@@ -157,7 +156,7 @@ internal fun <T : GlanceAdaptiveTemplate> renderTemplate(
  */
 internal fun <T : GlanceAdaptiveTemplate> renderTemplate(
     template: T,
-    renderer: TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderOutput>,
+    renderer: (T, AppWidgetSurface) -> AppWidgetRenderResult,
     surface: AppWidgetSurface,
     dimensions: GlanceSurfaceSize,
     nightMode: Boolean = false,
@@ -166,13 +165,16 @@ internal fun <T : GlanceAdaptiveTemplate> renderTemplate(
 ): Bitmap {
     val context = screenshotContext(nightMode, fontScale)
     val sized = surface.withDimensions(dimensions)
-    val output = renderer.render(template, sized)
+    val output = renderer(template, sized)
     val density = context.resources.displayMetrics.density
     val widthPx = (dimensions.widthDp * density).roundToInt()
     val heightPx = (dimensions.heightDp * density).roundToInt()
     return when (output) {
         is RemoteViewsRenderOutput -> {
-            val view = output.provider(context).apply(context, FrameLayout(context))
+            val view = runBlocking {
+                output.toRemoteViews(context, dimensions)
+            }
+                .apply(context, FrameLayout(context))
             drawAt(view, widthPx, heightPx, backgroundColor)
         }
         is RemoteComposeRenderOutput -> {
@@ -198,7 +200,7 @@ internal fun <T : GlanceAdaptiveTemplate> renderTemplate(
  */
 internal fun <T : GlanceAdaptiveTemplate> AndroidXScreenshotTestRule.assertTemplateAgainstGolden(
     template: T,
-    renderer: TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderOutput>,
+    renderer: (T, AppWidgetSurface) -> AppWidgetRenderResult,
     size: TierSize,
     golden: String,
     surface: AppWidgetSurface = size.surface,
@@ -220,7 +222,7 @@ internal fun <T : GlanceAdaptiveTemplate> AndroidXScreenshotTestRule.assertTempl
  */
 internal fun <T : GlanceAdaptiveTemplate> AndroidXScreenshotTestRule.assertTemplateAgainstGolden(
     template: T,
-    renderer: TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderOutput>,
+    renderer: (T, AppWidgetSurface) -> AppWidgetRenderResult,
     surface: AppWidgetSurface,
     dimensions: GlanceSurfaceSize,
     golden: String,

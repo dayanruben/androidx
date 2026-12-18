@@ -31,6 +31,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseArray;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.MainThread;
 import androidx.annotation.OptIn;
@@ -41,15 +42,12 @@ import androidx.arch.core.util.Function;
 import androidx.camera.core.concurrent.CameraCoordinator;
 import androidx.camera.core.impl.CameraDeviceSurfaceManager;
 import androidx.camera.core.impl.CameraFactory;
-import androidx.camera.core.impl.CameraInfoInternal;
 import androidx.camera.core.impl.CameraInternal;
 import androidx.camera.core.impl.CameraPresenceProvider;
 import androidx.camera.core.impl.CameraProviderExecutionState;
 import androidx.camera.core.impl.CameraRepository;
 import androidx.camera.core.impl.CameraThreadConfig;
 import androidx.camera.core.impl.CameraValidator;
-import androidx.camera.core.impl.CameraXComponentInitializer;
-import androidx.camera.core.impl.CameraXComponentInitializers;
 import androidx.camera.core.impl.MetadataHolderService;
 import androidx.camera.core.impl.QuirkSettings;
 import androidx.camera.core.impl.QuirkSettingsHolder;
@@ -57,7 +55,6 @@ import androidx.camera.core.impl.QuirkSettingsLoader;
 import androidx.camera.core.impl.UseCaseConfigFactory;
 import androidx.camera.core.impl.utils.ContextUtil;
 import androidx.camera.core.impl.utils.executor.CameraXExecutors;
-import androidx.camera.core.impl.utils.futures.FutureCallback;
 import androidx.camera.core.impl.utils.futures.Futures;
 import androidx.camera.core.internal.StreamSpecsCalculator;
 import androidx.camera.core.internal.StreamSpecsCalculatorImpl;
@@ -75,10 +72,9 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.InvocationTargetException;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Main interface for accessing CameraX library.
@@ -91,7 +87,7 @@ import java.util.concurrent.Executor;
 @RestrictTo(Scope.LIBRARY_GROUP)
 public final class CameraX {
     private static final String TAG = "CameraX";
-    private static final String RETRY_TOKEN = "retry_token";
+    private final Object mRetryToken = new Object();
 
     final CameraRepository mCameraRepository = new CameraRepository();
     private final Object mInitializeLock = new Object();
@@ -115,6 +111,8 @@ public final class CameraX {
     private InternalInitState mInitState = InternalInitState.UNINITIALIZED;
     @GuardedBy("mInitializeLock")
     private ListenableFuture<Void> mShutdownInternalFuture = Futures.immediateFuture(null);
+    @GuardedBy("mInitializeLock")
+    private CallbackToFutureAdapter.@Nullable Completer<Void> mPendingRetryCompleter;
     private final Integer mMinLogLevel;
 
     private static final Object MIN_LOG_LEVEL_LOCK = new Object();
@@ -129,17 +127,6 @@ public final class CameraX {
     @VisibleForTesting
     CameraX(@NonNull Context context, CameraXConfig.@Nullable Provider configProvider,
             @NonNull Function<Context, QuirkSettings> quirkSettingsLoader) {
-        this(context, configProvider, quirkSettingsLoader, CameraXExecutors.ioExecutor());
-    }
-
-    /**
-     * @param componentInitializerExecutor the executor that notifies the registered
-     *     {@link androidx.camera.core.impl.CameraXComponentInitializer}s.
-     */
-    @VisibleForTesting
-    CameraX(@NonNull Context context, CameraXConfig.@Nullable Provider configProvider,
-            @NonNull Function<Context, QuirkSettings> quirkSettingsLoader,
-            @NonNull Executor componentInitializerExecutor) {
         Context appContext = ContextUtil.getPersistentApplicationContext(context);
         if (configProvider != null) {
             mCameraXConfig = configProvider.getCameraXConfig();
@@ -189,48 +176,6 @@ public final class CameraX {
         mRotationProvider = LazyKt.lazy(() -> new RotationProvider(appContext));
 
         mInitInternalFuture = initInternal(appContext);
-        // Initializers only do process-wide work, so they get the plain application context
-        // without the caller's attribution tag or device ID.
-        notifyComponentInitializersOnInitialized(context.getApplicationContext(),
-                componentInitializerExecutor);
-    }
-
-    /**
-     * Notifies the {@link androidx.camera.core.impl.CameraXComponentInitializer}s registered by
-     * other CameraX artifacts once this instance has initialized successfully.
-     *
-     * <p>This runs on {@code executor}, the IO executor by default, because reading the merged
-     * manifest is a binder call.
-     */
-    private void notifyComponentInitializersOnInitialized(@NonNull Context appContext,
-            @NonNull Executor executor) {
-        Futures.addCallback(mInitInternalFuture, new FutureCallback<Void>() {
-            @Override
-            public void onSuccess(@Nullable Void result) {
-                List<CameraInfoInternal> cameraInfos = new ArrayList<>();
-                // Check the state and read the cameras together, so that a concurrent shutdown
-                // can't happen in between. This keeps the mInitializeLock -> CameraRepository
-                // lock order used by shutdownInternal().
-                synchronized (mInitializeLock) {
-                    // CameraX may have been shut down before this callback runs.
-                    if (mInitState != InternalInitState.INITIALIZED) {
-                        return;
-                    }
-                    for (CameraInternal camera : mCameraRepository.getCameras()) {
-                        cameraInfos.add(camera.getCameraInfoInternal());
-                    }
-                }
-                // Initializers run outside the lock since they are external code.
-                CameraXComponentInitializers.notifyCameraXInitialized(
-                        new CameraXComponentInitializer.InitializationInfo(appContext,
-                                Collections.unmodifiableList(cameraInfos)));
-            }
-
-            @Override
-            public void onFailure(@NonNull Throwable t) {
-                // Initializers only run after a successful initialization.
-            }
-        }, executor);
     }
 
     /**
@@ -369,6 +314,16 @@ public final class CameraX {
     }
 
     /**
+     * Returns the {@link Executor} explicitly configured via
+     * {@link CameraXConfig.Builder#setCameraExecutor(Executor)}, or {@code null} if none was set.
+     */
+    @AnyThread
+    @RestrictTo(Scope.LIBRARY_GROUP)
+    public @Nullable Executor getConfiguredCameraExecutor() {
+        return mCameraXConfig.getCameraExecutor(null);
+    }
+
+    /**
      * Returns the {@link CameraRepository} instance.
      *
      */
@@ -409,7 +364,7 @@ public final class CameraX {
      */
     @RestrictTo(Scope.LIBRARY_GROUP)
     public @NonNull ListenableFuture<Void> getInitializeFuture() {
-        return mInitInternalFuture;
+        return Futures.nonCancellationPropagating(mInitInternalFuture);
     }
 
     /**
@@ -462,9 +417,25 @@ public final class CameraX {
             int attemptCount,
             @NonNull Context appContext,
             CallbackToFutureAdapter.@NonNull Completer<Void> completer) {
+        synchronized (mInitializeLock) {
+            mPendingRetryCompleter = null;
+            if (mInitState == InternalInitState.SHUTDOWN) {
+                return;
+            }
+        }
         cameraExecutor.execute(() -> {
             Trace.beginSection("CX:initAndRetryRecursively");
             try {
+                boolean shutdownBeforeAttempt = false;
+                synchronized (mInitializeLock) {
+                    if (mInitState == InternalInitState.SHUTDOWN) {
+                        shutdownBeforeAttempt = true;
+                    }
+                }
+                if (shutdownBeforeAttempt) {
+                    completer.setException(createShutdownException());
+                    return;
+                }
                 CameraFactory.Provider cameraFactoryProvider =
                         mCameraXConfig.getCameraFactoryProvider(null);
                 if (cameraFactoryProvider == null) {
@@ -551,53 +522,70 @@ public final class CameraX {
                     // Reset execution trace status on success
                     traceExecutionState(null);
                 }
-                setStateToInitialized();
-                completer.set(null);
+                if (setStateToInitialized()) {
+                    completer.set(null);
+                } else {
+                    completer.setException(createShutdownException());
+                }
             } catch (CameraIdListIncorrectException | InitializationException
                      | RuntimeException e) {
-                boolean shouldShutdown = true;
                 RetryPolicy.ExecutionState executionState =
                         new CameraProviderExecutionState(startMs, attemptCount, e);
                 RetryPolicy.RetryConfig retryConfig = mRetryPolicy.onRetryDecisionRequested(
                         executionState);
                 traceExecutionState(executionState);
-                if (retryConfig.shouldRetry() && attemptCount < Integer.MAX_VALUE) {
-                    Logger.w(TAG, "Retry init. Start time " + startMs + " current time "
-                            + SystemClock.elapsedRealtime(), e);
-                    HandlerCompat.postDelayed(mSchedulerHandler, () -> initAndRetryRecursively(
-                            cameraExecutor, startMs, attemptCount + 1, appContext,
-                            completer), RETRY_TOKEN, retryConfig.getRetryDelayInMillis());
-
-                } else {
-                    synchronized (mInitializeLock) {
+                boolean willRetry = retryConfig.shouldRetry() && attemptCount < Integer.MAX_VALUE;
+                boolean completeWithoutFailure =
+                        !willRetry && retryConfig.shouldCompleteWithoutFailure();
+                if (!completeWithoutFailure) {
+                    // Shut down presence monitoring before exposing retry/failure state or
+                    // resolving the init completer so concurrent shutdownInternal() teardown
+                    // cannot race with a delayed mCameraPresenceProvider.shutdown() call.
+                    mCameraPresenceProvider.shutdown();
+                }
+                boolean shutdownDuringFailure = false;
+                synchronized (mInitializeLock) {
+                    if (mInitState == InternalInitState.SHUTDOWN) {
+                        shutdownDuringFailure = true;
+                    } else if (willRetry) {
+                        mPendingRetryCompleter = completer;
+                        HandlerCompat.postDelayed(mSchedulerHandler, () -> initAndRetryRecursively(
+                                cameraExecutor, startMs, attemptCount + 1, appContext,
+                                completer), mRetryToken, retryConfig.getRetryDelayInMillis());
+                    } else if (completeWithoutFailure) {
+                        mInitState = InternalInitState.INITIALIZED;
+                    } else {
                         mInitState = InternalInitState.INITIALIZING_ERROR;
                     }
-                    if (retryConfig.shouldCompleteWithoutFailure()) {
-                        // Ignoring camera failure for compatibility reasons. Initialization will
-                        // be marked as complete, but some camera features might be unavailable.
-                        setStateToInitialized();
-                        shouldShutdown = false;
-                        completer.set(null);
-                    } else if (e instanceof CameraIdListIncorrectException) {
-                        String message = "Device reporting less cameras than anticipated. On real"
-                                + " devices: Retrying initialization might resolve temporary "
-                                + "camera errors. On emulators: Ensure virtual camera "
-                                + "configuration matches supported camera features as reported by"
-                                + " PackageManager#hasSystemFeature. Available cameras: "
-                                + ((CameraIdListIncorrectException) e).getAvailableCameraCount();
-                        Logger.e(TAG, message, e);
-                        completer.setException(new InitializationException(
-                                new CameraUnavailableException(CAMERA_ERROR, message)));
-                    } else if (e instanceof InitializationException) {
-                        completer.setException(e);
-                    } else {
-                        // For any unexpected RuntimeException, catch it instead of crashing.
-                        completer.setException(new InitializationException(e));
-                    }
                 }
-
-                if (shouldShutdown) {
-                    mCameraPresenceProvider.shutdown();
+                if (shutdownDuringFailure) {
+                    completer.setException(createShutdownException());
+                    return;
+                }
+                if (willRetry) {
+                    Logger.w(TAG, "Retry init. Start time " + startMs + " current time "
+                            + SystemClock.elapsedRealtime(), e);
+                    return;
+                }
+                if (completeWithoutFailure) {
+                    // Ignoring camera failure for compatibility reasons. Initialization will
+                    // be marked as complete, but some camera features might be unavailable.
+                    completer.set(null);
+                } else if (e instanceof CameraIdListIncorrectException) {
+                    String message = "Device reporting less cameras than anticipated. On real"
+                            + " devices: Retrying initialization might resolve temporary "
+                            + "camera errors. On emulators: Ensure virtual camera "
+                            + "configuration matches supported camera features as reported by"
+                            + " PackageManager#hasSystemFeature. Available cameras: "
+                            + ((CameraIdListIncorrectException) e).getAvailableCameraCount();
+                    Logger.e(TAG, message, e);
+                    completer.setException(new InitializationException(
+                            new CameraUnavailableException(CAMERA_ERROR, message)));
+                } else if (e instanceof InitializationException) {
+                    completer.setException(e);
+                } else {
+                    // For any unexpected RuntimeException, catch it instead of crashing.
+                    completer.setException(new InitializationException(e));
                 }
             } finally {
                 Trace.endSection();
@@ -605,52 +593,68 @@ public final class CameraX {
         });
     }
 
-    private void setStateToInitialized() {
+    private boolean setStateToInitialized() {
         synchronized (mInitializeLock) {
+            if (mInitState == InternalInitState.SHUTDOWN) {
+                return false;
+            }
             mInitState = InternalInitState.INITIALIZED;
+            return true;
         }
     }
 
+    private static @NonNull InitializationException createShutdownException() {
+        return new InitializationException(
+                new IllegalStateException("CameraX is shutting down."));
+    }
+
     private @NonNull ListenableFuture<Void> shutdownInternal() {
+        CallbackToFutureAdapter.Completer<Void> initCompleterToFail = null;
+        ListenableFuture<Void> shutdownFuture;
         synchronized (mInitializeLock) {
-            mSchedulerHandler.removeCallbacksAndMessages(RETRY_TOKEN);
             switch (mInitState) {
                 case UNINITIALIZED:
                     mInitState = InternalInitState.SHUTDOWN;
                     return Futures.immediateFuture(null);
 
                 case INITIALIZING:
-                    throw new IllegalStateException(
-                            "CameraX could not be shutdown when it is initializing.");
-
+                    mSchedulerHandler.removeCallbacksAndMessages(mRetryToken);
+                    initCompleterToFail = mPendingRetryCompleter;
+                    mPendingRetryCompleter = null;
+                    // Fall through
                 case INITIALIZING_ERROR:
                 case INITIALIZED:
                     mInitState = InternalInitState.SHUTDOWN;
                     decreaseMinLogLevelReference(mMinLogLevel);
                     mShutdownInternalFuture = CallbackToFutureAdapter.getFuture(
                             completer -> {
-                                mCameraPresenceProvider.shutdown();
-                                if (mRotationProvider.isInitialized()) {
-                                    mRotationProvider.getValue().shutdown();
-                                }
-                                ListenableFuture<Void> future = mCameraRepository.deinit();
-
-                                // Deinit camera executor at last to avoid RejectExecutionException.
-                                future.addListener(() -> {
-                                    mCameraFactory.shutdown();
-
-                                    // Ensure we shutdown the camera executor before
-                                    // exiting the scheduler thread
-                                    if (mCameraExecutor instanceof CameraExecutor) {
-                                        CameraExecutor executor =
-                                                (CameraExecutor) mCameraExecutor;
-                                        executor.deinit();
+                                mInitInternalFuture.addListener(() -> executeShutdownTask(() -> {
+                                    mCameraPresenceProvider.shutdown();
+                                    if (mRotationProvider.isInitialized()) {
+                                        mRotationProvider.getValue().shutdown();
                                     }
-                                    if (mSchedulerThread != null) {
-                                        mSchedulerThread.quit();
-                                    }
-                                    completer.set(null);
-                                }, mCameraExecutor);
+                                    ListenableFuture<Void> future = mCameraRepository.deinit();
+
+                                    // Deinit camera executor at last to avoid
+                                    // RejectExecutionException.
+                                    future.addListener(() -> executeShutdownTask(() -> {
+                                        if (mCameraFactory != null) {
+                                            mCameraFactory.shutdown();
+                                        }
+
+                                        // Ensure we shutdown the camera executor before
+                                        // exiting the scheduler thread
+                                        if (mCameraExecutor instanceof CameraExecutor) {
+                                            CameraExecutor executor =
+                                                    (CameraExecutor) mCameraExecutor;
+                                            executor.deinit();
+                                        }
+                                        if (mSchedulerThread != null) {
+                                            mSchedulerThread.quit();
+                                        }
+                                        completer.set(null);
+                                    }), CameraXExecutors.directExecutor());
+                                }), CameraXExecutors.directExecutor());
                                 return "CameraX shutdownInternal";
                             }
                     );
@@ -659,7 +663,29 @@ public final class CameraX {
                     break;
             }
             // Already shutdown. Return the shutdown future.
-            return mShutdownInternalFuture;
+            shutdownFuture = mShutdownInternalFuture;
+        }
+        if (initCompleterToFail != null) {
+            initCompleterToFail.setException(createShutdownException());
+        }
+        return shutdownFuture;
+    }
+
+    private void executeShutdownTask(@NonNull Runnable task) {
+        AtomicBoolean started = new AtomicBoolean(false);
+        Runnable guardedTask = () -> {
+            started.set(true);
+            task.run();
+        };
+        try {
+            mCameraExecutor.execute(guardedTask);
+        } catch (RejectedExecutionException e) {
+            if (started.get()) {
+                throw e;
+            }
+            Logger.w(TAG, "Camera executor rejected shutdown task; falling back to I/O executor.",
+                    e);
+            CameraXExecutors.ioExecutor().execute(task);
         }
     }
 

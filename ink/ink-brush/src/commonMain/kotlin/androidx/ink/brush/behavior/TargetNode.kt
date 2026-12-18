@@ -190,8 +190,11 @@ private constructor(
             /**
              * Adds the target modifier to the initial brush paint animation progress value of the
              * current particle (which is relevant only for strokes with an animated `BrushPaint`).
-             * The final progress offset is not clamped, but is effectively normalized (mod 1). If
-             * multiple behaviors have this target, they stack additively.
+             * The final progress offset is not clamped, but is normalized (mod 1) and quantized to
+             * the nearest multiple of 1/240 (wrapping 1 to 0). Prefer multiples of 1/240 when
+             * authoring particle animation offset values to avoid rounding across animation frame
+             * boundaries. If multiple behaviors have this target, they stack additively before
+             * quantization.
              */
             @ExperimentalInkAnimationApi
             @JvmField
@@ -199,10 +202,8 @@ private constructor(
                 Target(11, "PAINT_ANIMATION_PROGRESS_OFFSET")
 
             // The following are targets for tip color adjustments, including opacity. Renderers can
-            // apply
-            // them to the brush color when a stroke is drawn to contribute to the local color of
-            // each
-            // part of the stroke.
+            // apply them to the brush color when a stroke is drawn to contribute to the local color
+            // of each part of the stroke.
             /**
              * Shifts the hue of the base brush color, while maintaining the same level of perceived
              * lightness. A positive offset shifts around the hue wheel from red towards orange,

@@ -101,6 +101,14 @@ public interface CameraProvider {
     }
 
     /**
+     * Returns the [Executor] explicitly configured via [CameraXConfig.Builder.setCameraExecutor],
+     * or `null` before initialization, after shutdown, or when no custom executor was configured.
+     *
+     * Intended for library-internal use only.
+     */
+    @RestrictTo(Scope.LIBRARY_GROUP) public fun getConfiguredCameraExecutor(): Executor? = null
+
+    /**
      * Returns the [CameraInfo] instance of the camera resulted from the specified [CameraSelector].
      *
      * The returned [CameraInfo] corresponds to the camera that will be bound when calling
@@ -124,7 +132,7 @@ public interface CameraProvider {
      * `bindToLifecycle` with the specified [CameraSelector] and [SessionConfig].
      *
      * This method is used for the case when the input [SessionConfig] can affect the camera
-     * selection or the information provided by the obtained CameraInfo object. For example, the
+     * selection or the information provided by the obtained [CameraInfo] object. For example, the
      * `androidx.camera.extensions.ExtensionSessionConfig`.
      *
      * @param cameraSelector the [CameraSelector] to use for selecting the camera to receive

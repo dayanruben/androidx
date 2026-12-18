@@ -1,0 +1,12 @@
+{
+  "projectPath": ":web:web-compose",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.lifecycle:lifecycle-runtime"
+      },
+      "fromConfiguration": "implementation"
+    }
+  ]
+}

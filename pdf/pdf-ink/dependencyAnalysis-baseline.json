@@ -1,0 +1,12 @@
+{
+  "projectPath": ":pdf:pdf-ink",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.recyclerview:recyclerview"
+      },
+      "fromConfiguration": "implementation"
+    }
+  ]
+}

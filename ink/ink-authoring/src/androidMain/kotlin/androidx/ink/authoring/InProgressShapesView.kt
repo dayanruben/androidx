@@ -72,6 +72,26 @@ private const val CM_PER_INCH = 2.54f
  *    [cancelUnfinishedShapes]), calling [View.requestUnbufferedDispatch] on down events for low
  *    latency.
  *
+ * On Android 14 (API level 34) and higher, starting to use this view on certain wide-color-gamut
+ * devices may cause screen colors to change, because initializing low-latency rendering sets the
+ * hosting [android.view.Window]'s `colorMode` to
+ * [android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT] (unless it is already
+ * [android.content.pm.ActivityInfo.COLOR_MODE_HDR]) so in-progress and finished content render in
+ * the same color space. To avoid a color shift when the user begins drawing, either include this
+ * view when the screen loads and call [eagerInit], or configure the window color mode upfront
+ * without eagerly initializing authoring resources (for example, in `onCreate` or another place
+ * with access to the hosting [android.app.Activity]'s `window`):
+ * ```
+ * if (
+ *   Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+ *     display?.isWideColorGamut == true &&
+ *     window.colorMode != ActivityInfo.COLOR_MODE_HDR &&
+ *     resources.configuration.isScreenWideColorGamut
+ * ) {
+ *   window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+ * }
+ * ```
+ *
  * @sample androidx.ink.authoring.samples.configureInProgressShapesViewSample
  */
 @OptIn(
@@ -103,9 +123,8 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
             require(value >= 0L) { "Debounce time must not be negative, received $value" }
             field = value
             // Don't force initialization to set this value, otherwise the properties that must be
-            // set
-            // before initialization would be harder to set. Hold onto it and pass it down to the
-            // InProgressStrokesManager when it gets initialized.
+            // set before initialization would be harder to set. Hold onto it and pass it down to
+            // the InProgressStrokesManager when it gets initialized.
             initializedState?.inProgressStrokesManager?.setHandoffDebounceDurationMs(value)
         }
 
@@ -156,22 +175,95 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
             initializedState?.let { it.renderHelper.maskPath = value }
         }
 
+    private val viewToMotionEventTransform = Matrix()
+
     /**
-     * The transform matrix to convert [MotionEvent] coordinates, as passed to [startShape],
-     * [addToShape], and [finishShape], into coordinates of this [InProgressShapesView] for
-     * rendering. Defaults to the identity matrix, for the recommended case where
-     * [InProgressShapesView] exactly overlays the [android.view.View] that has the touch listener
-     * from which [MotionEvent] instances are being forwarded.
+     * The invertible transform matrix to convert [MotionEvent] coordinates, as passed to
+     * [startShape], [addToShape], and [finishShape], into coordinates of this
+     * [InProgressShapesView] for rendering. Defaults to the identity matrix, for the recommended
+     * case where [InProgressShapesView] exactly overlays the [android.view.View] that has the touch
+     * listener from which [MotionEvent] instances are being forwarded.
+     *
+     * The getter returns a defensive copy of the current matrix.
+     *
+     * @throws IllegalArgumentException if set to a non-invertible [Matrix].
      */
     public var motionEventToViewTransform: Matrix = Matrix()
+        get() = Matrix(field)
         set(value) {
+            require(value.invert(viewToMotionEventTransform)) {
+                "motionEventToViewTransform must be invertible, but was $value"
+            }
             field.set(value)
             // Don't force initialization to set this value, otherwise the properties that must be
-            // set
-            // before initialization would be harder to set. Hold onto it and pass it down to the
-            // InProgressStrokesManager when it gets initialized.
+            // set before initialization would be harder to set. Hold onto it and pass it down to
+            // the InProgressStrokesManager when it gets initialized.
             initializedState?.let { it.inProgressStrokesManager.motionEventToViewTransform = value }
         }
+
+    private val viewToWorldTransform = Matrix()
+
+    private val worldToViewTransform = Matrix()
+
+    private var isViewToWorldTransformSet = false
+
+    /**
+     * Returns a defensive copy of the invertible transform matrix that converts coordinates in this
+     * [InProgressShapesView] into the client app's "world" coordinate space.
+     *
+     * Defaults to the identity matrix.
+     *
+     * See [setViewToWorldTransform].
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP) // FutureJetpackApi
+    @ExperimentalInkViewTransformApi
+    public fun getViewToWorldTransform(): Matrix = Matrix(viewToWorldTransform)
+
+    /**
+     * Sets an invertible transform matrix that converts coordinates in this [InProgressShapesView]
+     * into the client app's "world" coordinate space, transforming the rendered contents of this
+     * view — both in-progress ("wet") shapes and completed shapes still awaiting removal via
+     * [removeCompletedShapes] — as it changes.
+     *
+     * Keep this synchronized with the inverse of the app's current world-to-view camera transform
+     * so panning, zooming, or rotating the canvas moves wet and pending completed shapes in
+     * lockstep with the dry layer. When calling [startShape], pass the matching
+     * `motionEventToWorldTransform` (typically `getViewToWorldTransform()` composed after
+     * [motionEventToViewTransform]).
+     *
+     * Note that per-shape properties derived when a shape starts, such as `strokeUnitLengthCm`, are
+     * not updated if this transform changes while a shape is still being built, which may affect
+     * certain rendering effects (for example, during large zoom changes). Because of this, this API
+     * may be best used after [finishShape] has been called for every active shape, even if
+     * [InProgressShapesCompletedListener.onShapesCompleted] has not been called yet.
+     *
+     * Defaults to the identity matrix. See [getViewToWorldTransform].
+     *
+     * @throws IllegalArgumentException if [value] is not invertible.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP) // FutureJetpackApi
+    @ExperimentalInkViewTransformApi
+    public fun setViewToWorldTransform(value: Matrix) {
+        val firstSet = !isViewToWorldTransformSet
+        val changed = viewToWorldTransform != value
+        if (!firstSet && !changed) return
+        if (changed) {
+            require(value.invert(worldToViewTransform)) {
+                "viewToWorldTransform must be invertible, but was $value"
+            }
+            viewToWorldTransform.set(value)
+        }
+        isViewToWorldTransformSet = true
+        // Don't force initialization to set this value, otherwise the properties that must be set
+        // before initialization would be harder to set. Hold onto it and pass it down when
+        // initialized.
+        initializedState?.let {
+            if (changed) {
+                it.finishedStrokesView.setWorldToViewTransform(worldToViewTransform)
+            }
+            it.inProgressStrokesManager.viewToWorldTransform = value
+        }
+    }
 
     /**
      * Allows a test to easily wait until all in-progress shapes are completed and handed off. There
@@ -182,9 +274,8 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
         set(value) {
             field = value
             // Don't force initialization to set this value, otherwise the properties that must be
-            // set
-            // before initialization would be harder to set. Hold onto it and pass it down to the
-            // InProgressStrokesManager when it gets initialized.
+            // set before initialization would be harder to set. Hold onto it and pass it down to
+            // the InProgressStrokesManager when it gets initialized.
             initializedState?.let { it.inProgressStrokesManager.inProgressStrokeCounter = value }
         }
 
@@ -211,7 +302,7 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
         }
 
     // TODO(b/512471476): Simplify these functions to a `public var` when it's no longer
-    // experimental.
+    //   experimental.
     /**
      * Returns the [StrokePaintAnimationClock] that drives animations for completed shapes in this
      * view.
@@ -250,6 +341,12 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
 
     internal fun canSynchronouslyWaitForFlush(): Boolean =
         ensureInit().inProgressStrokesManager.canSynchronouslyWaitForFlush()
+
+    @VisibleForTesting
+    @UiThread
+    internal fun executeOnRenderThread(runnable: Runnable) {
+        ensureInit().inProgressStrokesManager.executeOnRenderThread(runnable)
+    }
 
     /**
      * An optional callback for reporting latency of the processing of input events for in-progress
@@ -319,7 +416,9 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
     ) {
 
         val finishedStrokesView =
-            FinishedShapesView(context, shapeWorkflow, strokePaintAnimationClock)
+            FinishedShapesView(context, shapeWorkflow, strokePaintAnimationClock).apply {
+                setWorldToViewTransform(worldToViewTransform)
+            }
 
         private val inProgressStrokesManagerListener =
             object : InProgressStrokesManager.Listener<CompletedShapeT> {
@@ -370,19 +469,22 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
                     ::postOnAnimation,
                     ::post,
                     // When InProgressStrokesManager calls back to report a LatencyData, report it
-                    // in turn to
-                    // the client using the callback that they provided.
+                    // in turn to the client using the callback that they provided.
                     latencyDataCallback = { latencyDataCallback?.onLatencyData(it) },
                 )
                 .also {
                     it.addListener(inProgressStrokesManagerListener)
                     // While initializing the InProgressStrokesManager, pass along any properties
-                    // that had
-                    // been set pre-initialization.
-                    it.motionEventToViewTransform = motionEventToViewTransform
+                    // that had been set pre-initialization.
                     it.inProgressStrokeCounter = inProgressShapeCounter
                     it.setHandoffDebounceDurationMs(handoffDebounceTimeMs)
+                    // Assign callback before setting transforms, which can enqueue render-thread
+                    // draws.
                     renderHelper.callback = it
+                    it.motionEventToViewTransform = motionEventToViewTransform
+                    if (isViewToWorldTransformSet) {
+                        it.viewToWorldTransform = viewToWorldTransform
+                    }
                 }
 
         fun addFinishedShapesView() {
@@ -399,17 +501,17 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
 
     /*
      * The finished strokes still being rendered by this view, with map iteration order in stroke
-     * z-order from back to front. This mirrors the contents of [finishedStrokesView.finishedStrokes],
-     * except that it maps to [CompletedShape] objects instead of to the wrapper [FinishedStroke]
-     * objects.
+     * z-order from back to front. This mirrors the contents of
+     * [finishedStrokesView.finishedStrokes], except that it maps to [CompletedShape] objects
+     * instead of to the wrapper [FinishedStroke] objects.
      */
     private val finishedStrokes = mutableMapOf<InProgressStrokeId, CompletedShapeT>()
 
     // The simplified version of the API assumes that there is only one stroke in progress with a
     // given (device ID, pointer ID) pair at a time (i.e. that each stroke in a gesture on a given
     // device is finished or cancelled before strokes in the next gesture on that device are
-    // started,
-    // and input for strokes from different gestures on the same device are not interleaved).
+    // started, and input for strokes from different gestures on the same device are not
+    // interleaved).
     private val deviceAndPointerIdToInProgressStrokeId = MutableLongObjectMap<InProgressStrokeId>()
 
     /**
@@ -473,7 +575,16 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
      *   in their own value reflecting a coordinate system that is independent of the device's pixel
      *   density (e.g. scaled by 1 / [android.util.DisplayMetrics.density]) and any pan/zoom/rotate
      *   gestures that have been applied to the "camera" which portrays the "world" on the device
-     *   screen. This matrix must be invertible.
+     *   screen. This matrix must be invertible. When [motionEventToViewTransform] or
+     *   `setViewToWorldTransform` has been set to a non-identity matrix, this should usually match
+     *   `viewToWorldTransform * motionEventToViewTransform` (converting from [MotionEvent]
+     *   coordinates to view coordinates first, then from view coordinates to world coordinates):
+     *   ```kotlin
+     *   val motionEventToWorldTransform = Matrix(inProgressShapesView.motionEventToViewTransform).apply {
+     *     postConcat(inProgressShapesView.getViewToWorldTransform())
+     *   }
+     *   ```
+     *
      * @param shapeToWorldTransform Allows an object-specific (shape-specific) coordinate space to
      *   be defined in relation to the caller's "world" coordinate space. This defaults to the
      *   identity matrix, which is typical for many use cases at the time of shape construction. In
@@ -535,10 +646,8 @@ constructor(context: Context, attrs: AttributeSet? = null, @AttrRes defStyleAttr
             }
         // Compute the scaling factor that is being applied by the (stroke -> cm) transform. If the
         // transform is isotropic (which it should be, unless the client app is doing something
-        // weird),
-        // then the vertical and horizontal scaling factors will be the same, but just in case
-        // they're
-        // not, average them together.
+        // weird), then the vertical and horizontal scaling factors will be the same, but just in
+        // case they're not, average them together.
         val values = FloatArray(9)
         strokeToCmTransform.getValues(values)
         return 0.5f * (hypot(values[0], values[1]) + hypot(values[3], values[4]))
@@ -979,13 +1088,24 @@ internal class FinishedShapesView<CompletedShapeT : Any>(
         mutableMapOf<InProgressStrokeId, FinishedStroke<CompletedShapeT>>()
 
     // Track attachment explicitly rather than relying on [isAttachedToWindow], which is still
-    // `true`
-    // during [onDetachedFromWindow].
+    // `true` during [onDetachedFromWindow].
     private var isAttached = false
 
     private var isListeningToAnimator = false
 
     private val animationListener = StrokePaintAnimator.AnimationListener { invalidate() }
+
+    private val worldToViewTransform = Matrix()
+
+    private val scratchStrokeToViewTransform = Matrix()
+
+    fun setWorldToViewTransform(transform: Matrix) {
+        if (worldToViewTransform == transform) return
+        worldToViewTransform.set(transform)
+        if (finishedStrokes.isNotEmpty()) {
+            invalidate()
+        }
+    }
 
     /**
      * Adds strokes to be rendered by this view. The newly-added strokes will be rendered in front
@@ -1047,21 +1167,25 @@ internal class FinishedShapesView<CompletedShapeT : Any>(
             ) {
                 hasTimeVaryingStroke = true
             }
-            canvas.withMatrix(finishedStroke.strokeToViewTransform) {
+            // Copies finishedStroke.strokeToViewTransform and applies any world-to-view transform
+            // change since the shape started.
+            finishedStroke.fillStrokeToViewTransform(
+                worldToViewTransform,
+                scratchStrokeToViewTransform,
+            )
+            canvas.withMatrix(scratchStrokeToViewTransform) {
                 renderer.draw(
                     canvas = canvas,
                     shape = finishedStroke.stroke,
-                    strokeToScreenTransform = finishedStroke.strokeToViewTransform,
+                    strokeToScreenTransform = scratchStrokeToViewTransform,
                     animatorClockStateMillis = animatorClockStateMillis,
                 )
             }
         }
         // `StrokePaintAnimator` invalidates on advancing frames via `animationListener`, and
         // `STOPPED_CLOCK` never advances. For other `StrokePaintAnimationClock` implementations
-        // (such
-        // as Compose's delegating clock), schedule the next animation frame while holding
-        // time-varying
-        // shapes.
+        // (such as Compose's delegating clock), schedule the next animation frame while holding
+        // time-varying shapes.
         if (hasTimeVaryingStroke) {
             postInvalidateOnAnimation()
         }

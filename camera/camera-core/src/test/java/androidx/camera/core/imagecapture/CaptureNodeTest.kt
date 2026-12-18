@@ -19,6 +19,7 @@ package androidx.camera.core.imagecapture
 import android.graphics.ImageFormat.JPEG
 import android.graphics.ImageFormat.RAW_SENSOR
 import android.graphics.ImageFormat.YUV_420_888
+import android.graphics.Matrix
 import android.os.Looper.getMainLooper
 import android.util.Pair
 import android.util.Size
@@ -26,8 +27,13 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.ImageReaderProxyProvider
+import androidx.camera.core.MetadataImageReader
+import androidx.camera.core.imagecapture.Utils.CROP_RECT
+import androidx.camera.core.imagecapture.Utils.createCameraCaptureResultImageInfo
 import androidx.camera.core.imagecapture.Utils.createCaptureBundle
+import androidx.camera.core.impl.ImageInputConfig
 import androidx.camera.core.impl.TagBundle
+import androidx.camera.core.impl.utils.executor.CameraXExecutors.mainThreadExecutor
 import androidx.camera.core.impl.utils.futures.Futures
 import androidx.camera.testing.impl.fakes.FakeImageProxy
 import androidx.camera.testing.impl.fakes.FakeImageReaderProxy
@@ -428,5 +434,314 @@ class CaptureNodeTest {
         imagePropagated[0].close()
         assertThat(captureNode.capacity).isEqualTo(2)
         assertThat(imageReaderProxy.isClosed).isTrue()
+    }
+
+    @Test
+    fun displayP3CaptureNode_tagsJpegAndPostview_skipsRaw() {
+        val captureBundle = createCaptureBundle(intArrayOf(1))
+        val tagBundle = TagBundle.create(Pair(captureBundle.hashCode().toString(), 1))
+
+        // 1. JPEG + postview with DISPLAY_P3 tags both the captured image and postview image.
+        val jpegNode = CaptureNode()
+        val jpegReader = FakeImageReaderProxy(2)
+        val postviewReader = FakeImageReaderProxy(2)
+        var jpegReaderAssigned = false
+        val jpegInput =
+            CaptureNode.In.of(
+                Size(10, 10),
+                JPEG,
+                listOf(JPEG),
+                /* isVirtualCamera= */ true,
+                { _, _, _, _, _ ->
+                    if (!jpegReaderAssigned) {
+                        jpegReaderAssigned = true
+                        jpegReader
+                    } else {
+                        postviewReader
+                    }
+                },
+                PostviewSettings.create(Size(10, 10), JPEG),
+                androidx.camera.core.ColorSpace.DISPLAY_P3,
+            )
+        val jpegOutput = jpegNode.transform(jpegInput)
+        val jpegCaptured = mutableListOf<ImageProxy>()
+        val postviewImages = mutableListOf<ImageProxy>()
+        jpegOutput.edge.setListener { jpegCaptured.add(it.imageProxy) }
+        jpegOutput.postviewEdge.setListener { postviewImages.add(it.imageProxy) }
+
+        try {
+            assertThat(jpegOutput.colorSpace).isEqualTo(androidx.camera.core.ColorSpace.DISPLAY_P3)
+            val request =
+                FakeProcessingRequest(
+                    captureBundle,
+                    FakeTakePictureCallback(),
+                    Futures.immediateFuture(null),
+                )
+            jpegInput.requestEdge.accept(request)
+            postviewReader.triggerImageAvailableSync(tagBundle)
+            jpegReader.triggerImageAvailableSync(tagBundle)
+
+            assertThat(jpegCaptured).hasSize(1)
+            assertThat(jpegCaptured[0].imageInfo.colorSpace)
+                .isEqualTo(androidx.camera.core.ColorSpace.DISPLAY_P3)
+            assertThat(postviewImages).hasSize(1)
+            assertThat(postviewImages[0].imageInfo.colorSpace)
+                .isEqualTo(androidx.camera.core.ColorSpace.DISPLAY_P3)
+        } finally {
+            jpegCaptured.forEach { it.close() }
+            postviewImages.forEach { it.close() }
+            jpegNode.release()
+            shadowOf(getMainLooper()).idle()
+        }
+
+        // 2. RAW_SENSOR with DISPLAY_P3 keeps ColorSpace.UNSPECIFIED (skips RAW tagging).
+        val rawNode = CaptureNode()
+        val rawReader = FakeImageReaderProxy(2)
+        val rawInput =
+            CaptureNode.In.of(
+                Size(10, 10),
+                RAW_SENSOR,
+                listOf(RAW_SENSOR),
+                /* isVirtualCamera= */ true,
+                { _, _, _, _, _ -> rawReader },
+                null,
+                androidx.camera.core.ColorSpace.DISPLAY_P3,
+            )
+        val rawOutput = rawNode.transform(rawInput)
+        val rawCaptured = mutableListOf<ImageProxy>()
+        rawOutput.edge.setListener { rawCaptured.add(it.imageProxy) }
+
+        try {
+            val request =
+                FakeProcessingRequest(
+                    captureBundle,
+                    FakeTakePictureCallback(),
+                    Futures.immediateFuture(null),
+                )
+            rawInput.requestEdge.accept(request)
+            rawReader.triggerImageAvailableSync(tagBundle)
+
+            assertThat(rawCaptured).hasSize(1)
+            assertThat(rawCaptured[0].imageInfo.colorSpace)
+                .isEqualTo(androidx.camera.core.ColorSpace.UNSPECIFIED)
+        } finally {
+            rawCaptured.forEach { it.close() }
+            rawNode.release()
+            shadowOf(getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun displayP3CaptureNode_realCamera_configuresMetadataImageReadersAndSkipsRaw() {
+        // (a) Single-stream JPEG with DISPLAY_P3 configures MetadataImageReader and output.
+        val jpegNode = CaptureNode()
+        val jpegInput =
+            CaptureNode.In.of(
+                Size(10, 10),
+                JPEG,
+                listOf(JPEG),
+                /* isVirtualCamera= */ false,
+                /* imageReaderProxyProvider= */ null,
+                null,
+                androidx.camera.core.ColorSpace.DISPLAY_P3,
+            )
+        try {
+            val jpegOutput = jpegNode.transform(jpegInput)
+            val jpegReader =
+                jpegNode.safeCloseImageReaderProxy.imageReaderProxy as MetadataImageReader
+            assertThat(jpegReader.colorSpace).isEqualTo(androidx.camera.core.ColorSpace.DISPLAY_P3)
+            assertThat(jpegOutput.colorSpace).isEqualTo(androidx.camera.core.ColorSpace.DISPLAY_P3)
+        } finally {
+            jpegNode.release()
+            shadowOf(getMainLooper()).idle()
+        }
+
+        // (b) Single-stream RAW_SENSOR keeps MetadataImageReader color space UNSPECIFIED.
+        val rawNode = CaptureNode()
+        val rawInput =
+            CaptureNode.In.of(
+                Size(10, 10),
+                RAW_SENSOR,
+                listOf(RAW_SENSOR),
+                /* isVirtualCamera= */ false,
+                /* imageReaderProxyProvider= */ null,
+                null,
+                androidx.camera.core.ColorSpace.DISPLAY_P3,
+            )
+        try {
+            rawNode.transform(rawInput)
+            val rawReader =
+                rawNode.safeCloseImageReaderProxy.imageReaderProxy as MetadataImageReader
+            assertThat(rawReader.colorSpace).isEqualTo(androidx.camera.core.ColorSpace.UNSPECIFIED)
+        } finally {
+            rawNode.release()
+            shadowOf(getMainLooper()).idle()
+        }
+
+        // (c) Simultaneous RAW_SENSOR + JPEG keeps primary UNSPECIFIED and tags secondary P3.
+        val simultaneousNode = CaptureNode()
+        val simultaneousInput =
+            CaptureNode.In.of(
+                Size(10, 10),
+                RAW_SENSOR,
+                listOf(RAW_SENSOR, JPEG),
+                /* isVirtualCamera= */ false,
+                /* imageReaderProxyProvider= */ null,
+                null,
+                androidx.camera.core.ColorSpace.DISPLAY_P3,
+            )
+        try {
+            simultaneousNode.transform(simultaneousInput)
+            val primaryReader =
+                simultaneousNode.safeCloseImageReaderProxy.imageReaderProxy as MetadataImageReader
+            val secondaryReader =
+                requireNotNull(simultaneousNode.mSecondarySafeCloseImageReaderProxy)
+                    .imageReaderProxy as MetadataImageReader
+            assertThat(primaryReader.colorSpace)
+                .isEqualTo(androidx.camera.core.ColorSpace.UNSPECIFIED)
+            assertThat(secondaryReader.colorSpace)
+                .isEqualTo(androidx.camera.core.ColorSpace.DISPLAY_P3)
+        } finally {
+            simultaneousNode.release()
+            shadowOf(getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun onCaptureBufferLost_clearsCurrentRequestAndNotifiesCallback() {
+        val captureBundle = createCaptureBundle(intArrayOf(1))
+        val takePictureRequest = FakeTakePictureRequest(FakeTakePictureRequest.Type.IN_MEMORY)
+        val requestWithCallback = RequestWithCallback(takePictureRequest, FakeRetryControl())
+        val request =
+            ProcessingRequest(
+                captureBundle,
+                takePictureRequest,
+                requestWithCallback,
+                requestWithCallback.captureFuture,
+            )
+        captureNodeIn.requestEdge.accept(request)
+
+        captureNodeIn.cameraCaptureCallback.onCaptureBufferLost(request.requestId)
+        shadowOf(getMainLooper()).idle()
+
+        assertThat(captureNode.mCurrentRequest).isNull()
+        assertThat(takePictureRequest.exceptionReceived?.imageCaptureError)
+            .isEqualTo(ImageCapture.ERROR_CAPTURE_FAILED)
+    }
+
+    @Test
+    fun simultaneousCapture_firstImageArrivedThenDoubleBufferLost_notifiesCallbackOnce() {
+        val node = CaptureNode()
+        val input =
+            CaptureNode.In.of(Size(10, 10), RAW_SENSOR, listOf(RAW_SENSOR, JPEG), false, null)
+        val output = node.transform(input)
+        val propagated = mutableListOf<ImageProxy>()
+        output.edge.setListener { propagated.add(it.imageProxy) }
+        try {
+            val captureBundle = createCaptureBundle(intArrayOf(1))
+            val errors = mutableListOf<ImageCaptureException>()
+            val takePictureRequest =
+                TakePictureRequest.of(
+                    mainThreadExecutor(),
+                    object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onError(exception: ImageCaptureException) {
+                            errors.add(exception)
+                        }
+                    },
+                    /* onDiskCallback= */ null,
+                    /* outputFileOptions= */ null,
+                    /* secondaryOutputFileOptions= */ null,
+                    CROP_RECT,
+                    Matrix(),
+                    /* rotationDegrees= */ 0,
+                    /* jpegQuality= */ 100,
+                    ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY,
+                    /* isSimultaneousCapture= */ true,
+                    /* sessionConfigCameraCaptureCallbacks= */ emptyList(),
+                )
+            val requestWithCallback = RequestWithCallback(takePictureRequest, FakeRetryControl())
+            val request =
+                ProcessingRequest(
+                    captureBundle,
+                    takePictureRequest,
+                    requestWithCallback,
+                    requestWithCallback.captureFuture,
+                )
+            input.requestEdge.accept(request)
+
+            // Deliver the first format so mCaptureFuture completes while mCurrentRequest remains
+            // active waiting for the second format.
+            val jpegImage =
+                FakeImageProxy(
+                        createCameraCaptureResultImageInfo(captureBundle.hashCode().toString(), 1)
+                    )
+                    .apply { format = JPEG }
+            node.onImageProxyAvailable(jpegImage)
+            assertThat(requestWithCallback.captureFuture.isDone).isTrue()
+            assertThat(node.mCurrentRequest).isEqualTo(request)
+
+            input.cameraCaptureCallback.onCaptureBufferLost(request.requestId)
+            requireNotNull(input.secondaryCameraCaptureCallback)
+                .onCaptureBufferLost(request.requestId)
+            shadowOf(getMainLooper()).idle()
+
+            assertThat(node.mCurrentRequest).isNull()
+            assertThat(requestWithCallback.completeFuture.isDone).isTrue()
+            // Subsequent teardown abort must not deliver a duplicate onError callback.
+            requestWithCallback.abortAndSendErrorToApp(
+                ImageCaptureException(ImageCapture.ERROR_CAMERA_CLOSED, "Camera is closed.", null)
+            )
+            shadowOf(getMainLooper()).idle()
+            assertThat(errors).hasSize(1)
+            assertThat(errors[0].imageCaptureError).isEqualTo(ImageCapture.ERROR_CAPTURE_FAILED)
+        } finally {
+            propagated.forEach { it.close() }
+            node.release()
+            shadowOf(getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun virtualCamera_onCaptureBufferLostWithQueuedRequest_issuesNextRequestCleanly() {
+        val imageReaderProxy = FakeImageReaderProxy(2)
+        val builder =
+            ImageCapture.Builder()
+                .setImageReaderProxyProvider { _, _, _, _, _ -> imageReaderProxy }
+                .setCaptureOptionUnpacker { _, _ -> }
+        builder.mutableConfig.insertOption(ImageInputConfig.OPTION_INPUT_FORMAT, JPEG)
+        val imagePipeline =
+            ImagePipeline(
+                builder.useCaseConfig,
+                Size(10, 10),
+                /* cameraCharacteristics= */ null,
+                /* cameraEffect= */ null,
+                /* isVirtualCamera= */ true,
+                /* postviewSettings= */ null,
+            )
+        val imageCaptureControl = FakeImageCaptureControl()
+        val takePictureManager =
+            TakePictureManagerImpl(imageCaptureControl).also { it.imagePipeline = imagePipeline }
+        try {
+            val request1 = FakeTakePictureRequest(FakeTakePictureRequest.Type.IN_MEMORY)
+            val request2 = FakeTakePictureRequest(FakeTakePictureRequest.Type.IN_MEMORY)
+            takePictureManager.offerRequest(request1)
+            takePictureManager.offerRequest(request2)
+            val request1Id = requireNotNull(imagePipeline.captureNode.mCurrentRequest).requestId
+
+            imagePipeline.captureNode.inputEdge.cameraCaptureCallback.onCaptureBufferLost(
+                request1Id
+            )
+            shadowOf(getMainLooper()).idle()
+
+            assertThat(request1.exceptionReceived?.imageCaptureError)
+                .isEqualTo(ImageCapture.ERROR_CAPTURE_FAILED)
+            assertThat(takePictureManager.hasCapturingRequest()).isTrue()
+            val nextRequest = requireNotNull(imagePipeline.captureNode.mCurrentRequest)
+            assertThat(nextRequest.requestId).isNotEqualTo(request1Id)
+        } finally {
+            takePictureManager.abortRequests()
+            imagePipeline.close()
+            shadowOf(getMainLooper()).idle()
+        }
     }
 }

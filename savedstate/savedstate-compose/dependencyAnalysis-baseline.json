@@ -1,0 +1,12 @@
+{
+  "projectPath": ":savedstate:savedstate-compose",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.annotation:annotation"
+      },
+      "fromConfiguration": "androidMainApi"
+    }
+  ]
+}

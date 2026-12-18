@@ -34,7 +34,6 @@ dependencies {
     api(libs.rxjava2)
     implementation(libs.kotlinCoroutinesRx2)
 
-    testImplementation(project(":internal-testutils-common"))
     testImplementation(project(":internal-testutils-paging"))
     testImplementation(project(":internal-testutils-ktx"))
     testImplementation(libs.junit)
@@ -54,6 +53,7 @@ androidx {
     inceptionYear = "2018"
     description = "Android Paging-RXJava2"
     samples(project(":paging:paging-samples"))
+    metalavaIncludeReceiverKeyword = true
 }
 
 android {

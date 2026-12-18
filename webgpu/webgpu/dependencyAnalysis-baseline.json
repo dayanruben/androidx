@@ -1,0 +1,12 @@
+{
+  "projectPath": ":webgpu:webgpu",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "androidx.annotation:annotation-experimental"
+      },
+      "fromConfiguration": "api"
+    }
+  ]
+}

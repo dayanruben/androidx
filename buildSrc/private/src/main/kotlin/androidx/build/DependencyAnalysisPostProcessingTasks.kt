@@ -20,7 +20,6 @@ import androidx.build.logging.TERMINAL_RED
 import androidx.build.logging.TERMINAL_RESET
 import androidx.build.uptodatedness.cacheEvenIfNoOutputs
 import com.autonomousapps.AbstractPostProcessingTask
-import com.autonomousapps.model.ModuleCoordinates
 import com.autonomousapps.model.ProjectAdvice
 import com.autonomousapps.model.ProjectCoordinates
 import com.google.gson.Gson
@@ -73,10 +72,9 @@ abstract class ReportDependencyAnalysisAdviceTask : AbstractPostProcessingTask()
 
         val advice =
             if (baselineAdvice != null) {
+                val baselineEntries = baselineAdvice.dependencyAdvice.toSet()
                 getIncrementalAdvice(
-                    projectAdvice.dependencyAdvice.filter {
-                        !baselineAdvice.dependencyAdvice.contains(it)
-                    }
+                    projectAdvice.dependencyAdvice.filter { it !in baselineEntries }
                 )
             } else {
                 getIncrementalAdvice(projectAdvice.dependencyAdvice)
@@ -102,37 +100,20 @@ abstract class ReportDependencyAnalysisAdviceTask : AbstractPostProcessingTask()
     }
 
     private fun getIncrementalAdvice(missingDependencyAdvice: List<DependencyAdvice>): String {
-        // Skip the reporting of modify dependencies for now, so that advice is easier to follow.
         val unused = mutableSetOf<String>()
         val transitive = mutableSetOf<String>()
         val advice = StringBuilder()
 
         missingDependencyAdvice.forEach {
-            // Don't fail CI if test source set has misconfigured dependencies
-            if (it.fromConfiguration?.contains("test", ignoreCase = true) == true) {
-                return@forEach
-            }
-            if (it.toConfiguration?.contains("test", ignoreCase = true) == true) {
-                return@forEach
-            }
-
-            val isCompileOnly =
-                it.toConfiguration?.endsWith("compileOnly", ignoreCase = true) == true
-            val isTransitiveDependencyAdvice =
-                it.fromConfiguration == null && it.toConfiguration != null && !isCompileOnly
-            val isUnusedDependencyAdvice =
-                it.fromConfiguration != null && it.toConfiguration == null
-
             val identifier =
                 if (it.coordinates.type == "project") {
                     "project(${it.coordinates.identifier})"
                 } else {
-                    "'${it.coordinates.identifier}:${it.coordinates.resolvedVersion}'"
+                    "'${it.coordinates.identifier}'"
                 }
-            if (isTransitiveDependencyAdvice) {
+            if (it.fromConfiguration == null && it.toConfiguration != null) {
                 transitive.add("${it.toConfiguration}($identifier)")
-            }
-            if (isUnusedDependencyAdvice) {
+            } else if (it.fromConfiguration != null && it.toConfiguration == null) {
                 unused.add("${it.fromConfiguration}($identifier)")
             }
         }
@@ -203,16 +184,61 @@ internal fun Project.configureDependencyAnalysisPlugin() {
     dependencyAnalysisSubExtension.registerPostProcessingTask(reportDependencyAnalysisAdviceTask)
     dependencyAnalysisSubExtension.registerPostProcessingTask(updateDependencyAnalysisBaselineTask)
 
-    // Ignore advice for runTimeOnly, compileOnly or incorrect dependency configs
-    // since it affects downstream consumers
-    dependencyAnalysisSubExtension.issues { it.onIncorrectConfiguration { it.severity("ignore") } }
-    dependencyAnalysisSubExtension.issues { it.onRuntimeOnly { it.severity("ignore") } }
-    dependencyAnalysisSubExtension.issues { it.onCompileOnly { it.severity("ignore") } }
+    dependencyAnalysisSubExtension.issues { handler ->
+        // Delete an "ignore" line below to turn that advice on.
+
+        // Skips JS, Wasm and native source sets. DAGP does not support these yet.
+        handler.ignoreSourceSet(
+            "jsMain",
+            "jsTest",
+            "wasmJsMain",
+            "wasmJsTest",
+            "webMain",
+            "webTest",
+            "nativeMain",
+            "nativeTest",
+            "nonJvmMain",
+            "nonJvmTest",
+        )
+
+        handler.onUsedTransitiveDependencies { it.severity("ignore") }
+        handler.onIncorrectConfiguration { it.severity("ignore") }
+        handler.onRuntimeOnly { it.severity("ignore") }
+        handler.onCompileOnly { it.severity("ignore") }
+        handler.onRedundantPlugins { it.severity("ignore") }
+        handler.onModuleStructure { it.severity("ignore") }
+        handler.onDuplicateClassWarnings { it.severity("ignore") }
+
+        handler.onUnusedDependencies { issue ->
+            // Mockito needs these at runtime: mock makers, ByteBuddy and opentest4j.
+            issue.exclude(
+                "com.linkedin.dexmaker:dexmaker-mockito",
+                "org.mockito:mockito-android",
+                "net.bytebuddy:byte-buddy",
+                "org.opentest4j:opentest4j",
+            )
+            // Provides AndroidJUnitRunner, the instrumentation runner every device test uses.
+            issue.exclude("androidx.test:runner")
+            // Provides Dispatchers.Main through ServiceLoader.
+            issue.exclude("org.jetbrains.kotlinx:kotlinx-coroutines-android")
+            // Run from their manifest entries, so no code references them.
+            issue.exclude(
+                "androidx.compose.ui:ui-test-manifest",
+                "androidx.profileinstaller:profileinstaller",
+            )
+            // Has no classes. Installs LeakCanary through its own dependencies.
+            issue.exclude("com.squareup.leakcanary:leakcanary-android")
+            // Pinned by the espressoContrib bundle to keep hamcrest compatible with espresso-core.
+            issue.excludeRegex(".*:accessibility-test-framework")
+        }
+    }
 
     // Enable CI check for published libraries
-    if (androidXExtension.type.get() == SoftwareType.PUBLISHED_LIBRARY) {
-        addToBuildOnServer(reportDependencyAnalysisAdviceTask)
-    }
+    addToBuildOnServer(
+        isPublishedLibrary.map { published ->
+            if (published) listOf(reportDependencyAnalysisAdviceTask) else emptyList()
+        }
+    )
 }
 
 /**
@@ -232,37 +258,42 @@ internal data class DependencyAdvice(
 internal data class Coordinates(
     val type: String,
     val identifier: String,
-    val resolvedVersion: String?,
 )
+
+/** Returns true when CI checks and baselines this advice entry. */
+private fun DependencyAdvice.isTrackedByCi(): Boolean {
+    // Skip test configurations; CI checks production source sets only.
+    if (fromConfiguration?.contains("test", ignoreCase = true) == true) return false
+    if (toConfiguration?.contains("test", ignoreCase = true) == true) return false
+
+    val isUnused = fromConfiguration != null && toConfiguration == null
+    val isIgnoredTarget =
+        toConfiguration?.endsWith("compileOnly", ignoreCase = true) == true ||
+            toConfiguration?.endsWith("runtimeOnly", ignoreCase = true) == true
+    val isTransitive = fromConfiguration == null && toConfiguration != null && !isIgnoredTarget
+    return isUnused || isTransitive
+}
 
 /** Convert advice reported by DAGP into format suitable for storing in baselines. */
 internal fun ProjectAdvice.toAndroidxProjectAdvice(): AndroidxProjectAdvice {
     return AndroidxProjectAdvice(
         projectPath = projectPath,
         dependencyAdvice =
-            dependencyAdvice.map {
-                val type =
-                    if (it.coordinates is ProjectCoordinates) {
-                        "project"
-                    } else {
-                        "module"
-                    }
-                val resolvedVersion =
-                    if (it.coordinates is ModuleCoordinates) {
-                        (it.coordinates as ModuleCoordinates).resolvedVersion
-                    } else {
-                        null
-                    }
-                DependencyAdvice(
-                    coordinates =
-                        Coordinates(
-                            identifier = it.coordinates.identifier,
-                            resolvedVersion = resolvedVersion,
-                            type = type,
-                        ),
-                    fromConfiguration = it.fromConfiguration,
-                    toConfiguration = it.toConfiguration,
-                )
-            },
+            dependencyAdvice
+                .map {
+                    val type =
+                        if (it.coordinates is ProjectCoordinates) {
+                            "project"
+                        } else {
+                            "module"
+                        }
+                    DependencyAdvice(
+                        coordinates =
+                            Coordinates(type = type, identifier = it.coordinates.identifier),
+                        fromConfiguration = it.fromConfiguration,
+                        toConfiguration = it.toConfiguration,
+                    )
+                }
+                .filter { it.isTrackedByCi() },
     )
 }

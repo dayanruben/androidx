@@ -1,0 +1,12 @@
+{
+  "projectPath": ":compose:remote:remote-creation",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "org.jspecify:jspecify"
+      },
+      "fromConfiguration": "commonMainApi"
+    }
+  ]
+}

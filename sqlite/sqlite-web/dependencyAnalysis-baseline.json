@@ -1,0 +1,19 @@
+{
+  "projectPath": ":sqlite:sqlite-web",
+  "dependencyAdvice": [
+    {
+      "coordinates": {
+        "type": "module",
+        "identifier": "org.jetbrains.kotlinx:kotlinx-coroutines-core"
+      },
+      "fromConfiguration": "commonMainApi"
+    },
+    {
+      "coordinates": {
+        "type": "project",
+        "identifier": ":sqlite:sqlite"
+      },
+      "fromConfiguration": "commonMainApi"
+    }
+  ]
+}

@@ -91,9 +91,9 @@ import java.util.Set;
 /**
  * The use case which all other use cases are built on top of.
  *
- * <p>A UseCase provides functionality to map the set of arguments in a use case to arguments
- * that are usable by a camera. UseCase also will communicate of the active/inactive state to
- * the Camera.
+ * <p>A {@link UseCase} provides functionality to map the set of arguments in a use case to
+ * arguments that are usable by a camera. {@link UseCase} also will communicate of the
+ * active/inactive state to the Camera.
  */
 public abstract class UseCase {
     private static final String TAG = "UseCase";
@@ -171,6 +171,8 @@ public abstract class UseCase {
     private @Nullable CameraInternal mSecondaryCamera;
 
     private @Nullable CameraEffect mEffect;
+
+    private volatile boolean mHasUpstreamEffect;
 
     private @Nullable String mPhysicalCameraId;
 
@@ -339,9 +341,9 @@ public abstract class UseCase {
      * A utility function that can convert the orientation degrees of
      * {@link OrientationEventListener} to the nearest {@link Surface} rotation.
      *
-     * <p>In general, it is best to use an {@link android.view.OrientationEventListener} to set
-     * the UseCase target rotation. This way, the rotation output will indicate which way is down
-     * for a given image or video. This is important since display orientation may be locked by
+     * <p>In general, it is best to use an {@link android.view.OrientationEventListener} to set the
+     * {@link UseCase} target rotation. This way, the rotation output will indicate which way is
+     * down for a given image or video. This is important since display orientation may be locked by
      * device default, user setting, or app configuration, and some devices may not transition to a
      * reverse-portrait display orientation. In these cases, set target rotation dynamically
      * according to the {@link android.view.OrientationEventListener}, without re-creating the
@@ -1000,6 +1002,7 @@ public abstract class UseCase {
         mAttachedStreamSpec = null;
         mSecondaryAttachedStreamSpec = null;
         mViewPortCropRect = null;
+        mHasUpstreamEffect = false;
 
         // Resets the mUseCaseConfig to the initial status when the use case was created to make
         // the use case reusable.
@@ -1106,6 +1109,24 @@ public abstract class UseCase {
     @RestrictTo(Scope.LIBRARY_GROUP)
     public @Nullable CameraEffect getEffect() {
         return mEffect;
+    }
+
+    /**
+     * Sets whether this use case receives frames processed by an upstream {@link CameraEffect},
+     * such as an effect owned by {@code StreamSharing} or a sub-sharing node.
+     */
+    @RestrictTo(Scope.LIBRARY_GROUP)
+    public void setHasUpstreamEffect(boolean hasUpstreamEffect) {
+        mHasUpstreamEffect = hasUpstreamEffect;
+    }
+
+    /**
+     * Returns whether this use case receives frames processed by an upstream {@link CameraEffect},
+     * such as an effect owned by {@code StreamSharing} or a sub-sharing node.
+     */
+    @RestrictTo(Scope.LIBRARY_GROUP)
+    public boolean getHasUpstreamEffect() {
+        return mHasUpstreamEffect;
     }
 
     /**

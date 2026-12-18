@@ -1513,26 +1513,22 @@ public fun ScreenScaffold(
     content: @Composable BoxScope.(PaddingValues) -> Unit,
 ): Unit {
     val statusBarState =
-        rememberScaffoldStatusBarState(
+        rememberStatusBarState(
             timeText = timeText,
             unsuppressedStatusBarMode =
                 if (timeText != null) StatusBarMode.Disabled else StatusBarMode.Inherit,
         )
     val showStatusBarState = statusBarState.showStatusBar
     val scrollInfoProviderState = rememberUpdatedState(scrollInfoProvider)
-    val scaffoldState =
-        LocalScaffoldState.current ?: remember { ScreenScaffoldState(scrollInfoProviderState) }
+    val scaffoldState = resolveScaffoldState(scrollInfoProviderState)
 
     scaffoldState.UpdateIdlingDetectorIfNeeded()
 
-    ScreenContentRegistration(
+    scaffoldState.ScreenContentRegistration(
         timeText = statusBarState.timeText,
         scrollInfoProvider = scrollInfoProviderState,
     )
-    ScaffoldStatusBarRegistration(
-        scaffoldState = scaffoldState,
-        statusBarState = statusBarState,
-    )
+    scaffoldState.StatusBarRegistration(statusBarState)
 
     // Resolve the system status bar top inset boundaries.
     // Keep baseInsets unconditional during composition so that showStatusBarState.value is not read
@@ -1554,7 +1550,7 @@ public fun ScreenScaffold(
         }
 
     CompositionLocalProvider(
-        LocalScaffoldStatusBarState provides statusBarState,
+        LocalStatusBarState provides statusBarState,
         LocalScaffoldState provides scaffoldState,
     ) {
         WrapWithOverscrollFactoryIfRequired(overscrollEffect) {

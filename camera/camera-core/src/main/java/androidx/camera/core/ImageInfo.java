@@ -57,9 +57,9 @@ public interface ImageInfo {
      *
      * <p> The target rotation is set at the time the image capture was requested.
      *
-     * <p> The correct orientation of the image is dependent upon the producer of the image. For
-     * example, if the {@link ImageProxy} that contains this instance of ImageInfo is produced
-     * by an {@link ImageCapture}, then the rotation will be determined by
+     * <p>The correct orientation of the image is dependent upon the producer of the image. For
+     * example, if the {@link ImageProxy} that contains this instance of {@link ImageInfo} is
+     * produced by an {@link ImageCapture}, then the rotation will be determined by
      * {@link ImageCapture#setTargetRotation(int)} or
      * {@link ImageCapture.Builder#setTargetRotation(int)}.
      *
@@ -87,7 +87,7 @@ public interface ImageInfo {
      * calculated using rotation degrees.
      *
      * If {@link ImageAnalysis.Builder#setOutputImageRotationEnabled} is set to true, the
-     * ImageAnalysis pipeline will apply the rotation to the image buffer and
+     * {@link ImageAnalysis} pipeline will apply the rotation to the image buffer and
      * {@link ImageInfo#getRotationDegrees()} will always return 0. In this case, the transform
      * matrix cannot be calculated.
      *
@@ -126,6 +126,26 @@ public interface ImageInfo {
     @FlashState
     default int getFlashState() {
         return UNKNOWN;
+    }
+
+    /**
+     * Returns the {@link ColorSpace} of the image.
+     *
+     * <p>When a specific {@link ColorSpace} is configured on the {@link SessionConfig} via
+     * {@link SessionConfig.Builder#setColorSpace(ColorSpace)}, this method returns that color
+     * space for non-RAW images produced by {@link ImageCapture} and {@link ImageAnalysis}
+     * (custom {@link ImageInfo} implementations default to {@link ColorSpace#UNSPECIFIED}).
+     *
+     * <p>Otherwise this method returns {@link ColorSpace#UNSPECIFIED}, meaning no explicit session
+     * color space was configured or the image is a {@link android.graphics.ImageFormat#RAW_SENSOR}
+     * image. For JPEG images, any ICC profile embedded in the image data describes its color space.
+     *
+     * @return the {@link ColorSpace} of the image, or {@link ColorSpace#UNSPECIFIED} if unknown.
+     */
+    // TODO: b/561876511 - Make this public
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    default @NonNull ColorSpace getColorSpace() {
+        return ColorSpace.UNSPECIFIED;
     }
 
     /**

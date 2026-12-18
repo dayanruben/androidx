@@ -41,14 +41,13 @@ dependencies {
     testImplementation(libs.kotlinCoroutinesTest)
     testImplementation(libs.testRunner)
     testImplementation(libs.testCore)
-    testImplementation(libs.testExtJunit)
 }
 
 
 android {
     namespace = "androidx.people.client"
-    // Matches :people:people, whose AAR metadata requires compileSdk 37.
-    compileSdk { version = release(37) }
+    // Matches :people:people, whose AAR metadata requires compileSdk 36.
+    compileSdk { version = release(36) }
     defaultConfig {
         minSdk { version = release(29) }
     }

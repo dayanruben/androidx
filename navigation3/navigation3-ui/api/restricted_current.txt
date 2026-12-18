@@ -4,7 +4,7 @@ package androidx.navigation3.scene {
 
   public final class DialogSceneStrategy<T> implements androidx.navigation3.scene.SceneStrategy<T> {
     ctor public DialogSceneStrategy();
-    method public androidx.navigation3.scene.Scene<T>? calculateScene(androidx.navigation3.scene.SceneStrategyScope<T>, java.util.List<androidx.navigation3.runtime.NavEntry<T>> entries);
+    method public androidx.navigation3.scene.Scene<T>? calculateScene(receiver androidx.navigation3.scene.SceneStrategyScope<T>, java.util.List<androidx.navigation3.runtime.NavEntry<T>> entries);
     field public static final androidx.navigation3.scene.DialogSceneStrategy.Companion Companion;
   }
 
@@ -47,7 +47,7 @@ package androidx.navigation3.scene {
   }
 
   public fun interface SceneDecoratorStrategy<T> {
-    method public androidx.navigation3.scene.Scene<T> decorateScene(androidx.navigation3.scene.SceneDecoratorStrategyScope<T>, androidx.navigation3.scene.Scene<T> scene);
+    method public androidx.navigation3.scene.Scene<T> decorateScene(receiver androidx.navigation3.scene.SceneDecoratorStrategyScope<T>, androidx.navigation3.scene.Scene<T> scene);
   }
 
   @androidx.compose.runtime.Immutable public final class SceneDecoratorStrategyScope<T> extends androidx.navigation3.scene.SceneStrategyScope<T> {
@@ -82,7 +82,7 @@ package androidx.navigation3.scene {
   }
 
   @androidx.compose.runtime.Immutable public fun interface SceneStrategy<T> {
-    method public androidx.navigation3.scene.Scene<T>? calculateScene(androidx.navigation3.scene.SceneStrategyScope<T>, java.util.List<androidx.navigation3.runtime.NavEntry<T>> entries);
+    method public androidx.navigation3.scene.Scene<T>? calculateScene(receiver androidx.navigation3.scene.SceneStrategyScope<T>, java.util.List<androidx.navigation3.runtime.NavEntry<T>> entries);
     method @Deprecated public default infix androidx.navigation3.scene.SceneStrategy<T> then(androidx.navigation3.scene.SceneStrategy<T> sceneStrategy);
   }
 
@@ -94,7 +94,7 @@ package androidx.navigation3.scene {
 
   public final class SinglePaneSceneStrategy<T> implements androidx.navigation3.scene.SceneStrategy<T> {
     ctor public SinglePaneSceneStrategy();
-    method public androidx.navigation3.scene.Scene<T> calculateScene(androidx.navigation3.scene.SceneStrategyScope<T>, java.util.List<androidx.navigation3.runtime.NavEntry<T>> entries);
+    method public androidx.navigation3.scene.Scene<T> calculateScene(receiver androidx.navigation3.scene.SceneStrategyScope<T>, java.util.List<androidx.navigation3.runtime.NavEntry<T>> entries);
   }
 
   public final class TitleMetadataKey implements androidx.navigation3.runtime.NavMetadataKey<kotlin.jvm.functions.Function0<? extends java.lang.String>> {
@@ -157,6 +157,8 @@ package androidx.navigation3.ui {
     method @BytecodeOnly @androidx.compose.runtime.Composable public static <T> void NavDisplayTransform(java.util.List<? extends T>, androidx.compose.ui.Modifier?, androidx.compose.ui.Alignment?, kotlin.jvm.functions.Function0<kotlin.Unit!>?, java.util.List<? extends androidx.navigation3.runtime.NavEntryDecorator<T>!>?, java.util.List<? extends androidx.navigation3.scene.SceneStrategy<T>!>?, java.util.List<? extends androidx.navigation3.scene.SceneDecoratorStrategy<T>!>?, androidx.compose.animation.SharedTransitionScope?, androidx.compose.animation.SizeTransform?, kotlin.jvm.functions.Function1<? super androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,androidx.compose.animation.ContentTransform!>?, kotlin.jvm.functions.Function1<? super androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,androidx.compose.animation.ContentTransform!>?, kotlin.jvm.functions.Function2<? super androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,? super kotlin.jvm.functions.Function0<androidx.navigationevent.NavigationEvent!>!,androidx.compose.animation.MutableContentTransform!>?, kotlin.jvm.functions.Function1<? super T,androidx.navigation3.runtime.NavEntry<T>!>, androidx.compose.runtime.Composer?, int, int, int);
     method @BytecodeOnly @androidx.compose.runtime.Composable public static <T> void NavDisplayTransform(java.util.List<androidx.navigation3.runtime.NavEntry<T>!>, androidx.compose.ui.Modifier?, androidx.compose.ui.Alignment?, java.util.List<? extends androidx.navigation3.scene.SceneStrategy<T>!>?, java.util.List<? extends androidx.navigation3.scene.SceneDecoratorStrategy<T>!>?, androidx.compose.animation.SharedTransitionScope?, androidx.compose.animation.SizeTransform?, kotlin.jvm.functions.Function1<? super androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,androidx.compose.animation.ContentTransform!>?, kotlin.jvm.functions.Function1<? super androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,androidx.compose.animation.ContentTransform!>?, kotlin.jvm.functions.Function2<? super androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,? super kotlin.jvm.functions.Function0<androidx.navigationevent.NavigationEvent!>!,androidx.compose.animation.MutableContentTransform!>?, kotlin.jvm.functions.Function0<kotlin.Unit!>, androidx.compose.runtime.Composer?, int, int, int);
     method public static <T> kotlin.jvm.functions.Function1<androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>>,androidx.compose.animation.ContentTransform> defaultPopTransitionSpec();
+    method @KotlinOnly @androidx.compose.runtime.Composable public static <T> kotlin.jvm.functions.Function2<androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>>,kotlin.jvm.functions.Function0<androidx.navigationevent.NavigationEvent>,androidx.compose.animation.MutableContentTransform> defaultPredictivePopTransformSpec();
+    method @BytecodeOnly @androidx.compose.runtime.Composable public static <T> kotlin.jvm.functions.Function2<androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>!>!,kotlin.jvm.functions.Function0<androidx.navigationevent.NavigationEvent!>!,androidx.compose.animation.MutableContentTransform!> defaultPredictivePopTransformSpec(androidx.compose.runtime.Composer?, int);
     method public static <T> kotlin.jvm.functions.Function2<androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>>,java.lang.Integer,androidx.compose.animation.ContentTransform> defaultPredictivePopTransitionSpec();
     method public static <T> kotlin.jvm.functions.Function1<androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation3.scene.Scene<T>>,androidx.compose.animation.ContentTransform> defaultTransitionSpec();
   }
