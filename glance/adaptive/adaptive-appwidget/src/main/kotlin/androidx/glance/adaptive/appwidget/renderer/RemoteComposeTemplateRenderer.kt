@@ -33,11 +33,12 @@ import androidx.glance.adaptive.core.renderer.ArchetypeRenderer
 import androidx.glance.adaptive.core.renderer.TemplateRenderer
 import androidx.glance.adaptive.core.selection.GlanceSurface
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
+import androidx.glance.adaptive.core.selection.SelectedLayoutPlan
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 import kotlin.math.roundToInt
 
 /**
- * Render output backed by a [@RemoteComposable][RemoteComposable] `@Composable` lambda.
+ * Render result backed by a [@RemoteComposable][RemoteComposable] `@Composable` lambda.
  *
  * Kept as a concrete internal class so preview tooling can inspect [content] directly after
  * resolving a template through
@@ -46,7 +47,7 @@ import kotlin.math.roundToInt
  *
  * @property content The `@RemoteComposable @Composable` UI definition to capture.
  */
-internal class RemoteComposeRenderOutput(val content: @RemoteComposable @Composable () -> Unit) :
+internal class RemoteComposeRenderResult(val content: @RemoteComposable @Composable () -> Unit) :
     AppWidgetRenderResult() {
 
     override suspend fun toRemoteViews(context: Context, size: GlanceSurfaceSize): RemoteViews {
@@ -128,19 +129,19 @@ internal class RemoteComposeRenderOutput(val content: @RemoteComposable @Composa
 
 /**
  * An [ArchetypeRenderer] that produces [@RemoteComposable][RemoteComposable] `@Composable` content
- * for a template [T], archetype [A], and surface [S].
+ * for a template [T], layout plan [A], and surface [S].
  *
  * Used by the library's built-in templates; developers implement [TemplateRenderer] instead.
  *
  * @param T The type of [GlanceAdaptiveTemplate] data payload this renderer consumes.
  * @param S The type of [GlanceSurface] this renderer targets.
- * @param A The layout archetype resolved for this render pass.
+ * @param A The [SelectedLayoutPlan] resolved for [T] for this render pass.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public fun interface RemoteComposeTemplateRenderer<
     in T : GlanceAdaptiveTemplate,
     in S : GlanceSurface,
-    in A : Any,
+    in A : SelectedLayoutPlan<T>,
 > : ArchetypeRenderer<T, S, A, AppWidgetRenderResult> {
 
     /**
@@ -148,7 +149,7 @@ public fun interface RemoteComposeTemplateRenderer<
      * [template] for [archetype] on [surface].
      *
      * @param template The declarative data payload describing the widget's content.
-     * @param archetype The layout archetype resolved for [template] on [surface].
+     * @param archetype The [SelectedLayoutPlan] resolved for [template] on [surface].
      * @param surface The target surface, carrying the container size of the placement as
      *   [GlanceSurface.dimensions].
      * @return The `@RemoteComposable @Composable` content lambda to capture into a RemoteCompose
@@ -161,5 +162,5 @@ public fun interface RemoteComposeTemplateRenderer<
     ): @RemoteComposable @Composable () -> Unit
 
     override fun render(template: T, archetype: A, surface: S): AppWidgetRenderResult =
-        RemoteComposeRenderOutput(renderRemoteCompose(template, archetype, surface))
+        RemoteComposeRenderResult(renderRemoteCompose(template, archetype, surface))
 }

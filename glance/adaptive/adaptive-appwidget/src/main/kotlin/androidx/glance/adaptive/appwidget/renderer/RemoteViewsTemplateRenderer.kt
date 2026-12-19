@@ -23,25 +23,26 @@ import androidx.glance.adaptive.core.renderer.ArchetypeRenderer
 import androidx.glance.adaptive.core.renderer.TemplateRenderer
 import androidx.glance.adaptive.core.selection.GlanceSurface
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
+import androidx.glance.adaptive.core.selection.SelectedLayoutPlan
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 
 /**
- * Render output backed directly by a [RemoteViews] instance or provider.
+ * Render result backed directly by a [RemoteViews] instance or provider.
  *
  * Building a [RemoteViews] needs a [Context] (for its package name and resources), but a renderer
- * doesn't receive one. The output therefore carries a [provider] that the composer invokes with the
+ * doesn't receive one. The result therefore carries a [provider] that the composer invokes with the
  * application [Context] and target [GlanceSurfaceSize] once it is ready to deliver the widget. Use
  * the secondary constructor when the [RemoteViews] has already been built.
  *
  * @param provider Factory invoked with the application [Context] and target [GlanceSurfaceSize] to
  *   construct the [RemoteViews] for the target widget placement.
  */
-internal class RemoteViewsRenderOutput(
+internal class RemoteViewsRenderResult(
     private val provider: suspend (Context, GlanceSurfaceSize) -> RemoteViews
 ) : AppWidgetRenderResult() {
 
     /**
-     * Creates a [RemoteViewsRenderOutput] that always returns the pre-built [remoteViews].
+     * Creates a [RemoteViewsRenderResult] that always returns the pre-built [remoteViews].
      *
      * @param remoteViews The [RemoteViews] to deliver to the host.
      */
@@ -52,20 +53,20 @@ internal class RemoteViewsRenderOutput(
 }
 
 /**
- * An [ArchetypeRenderer] that produces [RemoteViews] directly for a template [T], archetype [A],
+ * An [ArchetypeRenderer] that produces [RemoteViews] directly for a template [T], layout plan [A],
  * and surface [S].
  *
  * Used by the library's built-in templates; developers implement [TemplateRenderer] instead.
  *
  * @param T The type of [GlanceAdaptiveTemplate] data payload this renderer consumes.
  * @param S The type of [GlanceSurface] this renderer targets.
- * @param A The layout archetype resolved for this render pass.
+ * @param A The [SelectedLayoutPlan] resolved for [T] for this render pass.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public fun interface RemoteViewsTemplateRenderer<
     in T : GlanceAdaptiveTemplate,
     in S : GlanceSurface,
-    in A : Any,
+    in A : SelectedLayoutPlan<T>,
 > : ArchetypeRenderer<T, S, A, AppWidgetRenderResult> {
 
     /**
@@ -74,7 +75,7 @@ public fun interface RemoteViewsTemplateRenderer<
      *
      * @param context The application [Context] used to construct the [RemoteViews].
      * @param template The declarative data payload describing the widget's content.
-     * @param archetype The layout archetype resolved for [template] on [surface].
+     * @param archetype The [SelectedLayoutPlan] resolved for [template] on [surface].
      * @param surface The target surface, carrying the container size of the placement as
      *   [GlanceSurface.dimensions].
      * @return The [RemoteViews] to deliver to the host.
@@ -87,7 +88,7 @@ public fun interface RemoteViewsTemplateRenderer<
     ): RemoteViews
 
     override fun render(template: T, archetype: A, surface: S): AppWidgetRenderResult =
-        RemoteViewsRenderOutput { context, _ ->
+        RemoteViewsRenderResult { context, _ ->
             renderRemoteViews(context, template, archetype, surface)
         }
 }

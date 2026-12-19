@@ -21,7 +21,6 @@ import android.os.Build
 import androidx.glance.adaptive.appwidget.GlanceAdaptiveWidgetManager
 import androidx.glance.adaptive.appwidget.matrix.remotecompose.RemoteComposeMatrixRenderer
 import androidx.glance.adaptive.appwidget.matrix.remoteviews.RemoteViewsMatrixRenderer
-import androidx.glance.adaptive.appwidget.registerRenderer
 import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderResult
 import androidx.glance.adaptive.appwidget.selection.AppWidgetSurface
 import androidx.glance.adaptive.appwidget.templates.list.ListMatrixSelector
@@ -30,12 +29,13 @@ import androidx.glance.adaptive.core.renderer.ArchetypeRenderer
 import androidx.glance.adaptive.core.renderer.TemplateRenderer
 import androidx.glance.adaptive.core.renderer.templateRenderer
 import androidx.glance.adaptive.core.selection.ArchetypeSelector
+import androidx.glance.adaptive.core.selection.SelectedLayoutPlan
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 
 /**
  * Configures per-widget renderer registrations for the demo app:
- * - Registers [KeepChecklistListWidgetReceiver] with `.forWidget(...)` on all API levels so live
- *   checkbox `CallbackAction` taps deliver to [ToggleKeepChecklistItemCallback].
+ * - Registers [ChecklistListWidgetReceiver] with `.forWidget(...)` on all API levels so live
+ *   checkbox `CallbackAction` taps deliver to [ToggleChecklistItemCallback].
  * - On API 37+ (`CINNAMON_BUN`) mobile surfaces, pins side-by-side comparison renderers regardless
  *   of the library's default backend selection: [TrackRemoteViewsWidgetReceiver] and the four
  *   `*ListRemoteViewsWidgetReceiver` widgets to [RemoteViewsMatrixRenderer], and
@@ -52,24 +52,22 @@ class SamplesApplication : Application() {
             listOf(AppWidgetSurface.MOBILE_HOME_SCREEN, AppWidgetSurface.MOBILE_LOCK_SCREEN)
         val isApi37Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
 
-        // TODO(b/580007927): Drop KeepChecklistListWidgetReceiver.forWidget registration once the
+        // TODO(b/580007927): Drop ChecklistListWidgetReceiver.forWidget registration once the
         //  default renderer receives widgetName and widgetId automatically.
-        val keepChecklistRenderer =
+        val checklistRenderer =
             pairRenderer(
                 ListMatrixSelector,
                 if (isApi37Plus) {
-                    RemoteComposeMatrixRenderer.forWidget(
-                        KeepChecklistListWidgetReceiver.WIDGET_NAME
-                    )
+                    RemoteComposeMatrixRenderer.forWidget(ChecklistListWidgetReceiver.WIDGET_NAME)
                 } else {
-                    RemoteViewsMatrixRenderer.forWidget(KeepChecklistListWidgetReceiver.WIDGET_NAME)
+                    RemoteViewsMatrixRenderer.forWidget(ChecklistListWidgetReceiver.WIDGET_NAME)
                 },
             )
         for (surface in surfaces) {
             manager.registerRenderer(
-                widgetName = KeepChecklistListWidgetReceiver.WIDGET_NAME,
+                widgetName = ChecklistListWidgetReceiver.WIDGET_NAME,
                 surface = surface,
-                renderer = keepChecklistRenderer,
+                renderer = checklistRenderer,
             )
         }
 
@@ -85,8 +83,8 @@ class SamplesApplication : Application() {
             listOf(
                     CalendarListRemoteViewsWidgetReceiver.WIDGET_NAME,
                     MorningBriefListRemoteViewsWidgetReceiver.WIDGET_NAME,
-                    KeepNotesListRemoteViewsWidgetReceiver.WIDGET_NAME,
-                    KeepChecklistListRemoteViewsWidgetReceiver.WIDGET_NAME,
+                    NotesListRemoteViewsWidgetReceiver.WIDGET_NAME,
+                    ChecklistListRemoteViewsWidgetReceiver.WIDGET_NAME,
                 )
                 .map { widgetName ->
                     widgetName to
@@ -117,10 +115,10 @@ class SamplesApplication : Application() {
     }
 }
 
-private fun <T : GlanceAdaptiveTemplate, A : Any> pairRenderer(
+private fun <T : GlanceAdaptiveTemplate, A : SelectedLayoutPlan<T>> pairRenderer(
     selector: ArchetypeSelector<T, AppWidgetSurface, A>,
     renderer: ArchetypeRenderer<T, AppWidgetSurface, A, AppWidgetRenderResult>,
-): TemplateRenderer<T, AppWidgetSurface, AppWidgetRenderResult> {
+): TemplateRenderer<T> {
     val render = templateRenderer(selector, renderer)
-    return TemplateRenderer { template, surface -> render(template, surface) }
+    return TemplateRenderer { template, surface -> render(template, surface as AppWidgetSurface) }
 }

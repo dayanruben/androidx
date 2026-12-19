@@ -111,14 +111,27 @@ internal constructor(
         xrDeviceCapabilityProvider?.lifecycle
             ?: throw IllegalStateException("No lifecycle associated with this XrDevice.")
 
+    internal fun close() {
+        xrDeviceCapabilityProvider?.close()
+    }
+
     public companion object {
         /** Name of the virtual display that the system creates for a Projected device. */
         internal const val PROJECTED_DISPLAY_NAME = "ProjectionDisplay"
 
-        internal val CAPABILITY_FACTORY_PROVIDERS =
+        private const val PROJECTED_FACTORY =
+            "androidx.xr.runtime.projected.ProjectedDeviceCapabilityProviderFactory"
+        // TODO(b/593496642): Remove once XrDevice.getCurrentDevice is removed.
+        internal const val DEPRECATED_PROJECTED_FACTORY =
+            "androidx.xr.projected.ProjectedDeviceCapabilityProviderFactory"
+
+        private val CAPABILITY_FACTORY_PROVIDERS =
             listOf(
                 "androidx.xr.runtime.openxr.OpenXrDeviceCapabilityProviderFactory",
-                "androidx.xr.projected.ProjectedDeviceCapabilityProviderFactory",
+                // Both Projected factories declare identical requirements, so each caller should
+                // explicitly exclude the one they don't want.
+                PROJECTED_FACTORY,
+                DEPRECATED_PROJECTED_FACTORY,
                 "androidx.xr.runtime.testing.internal.FakeXrDeviceCapabilityProviderFactory",
             )
 
@@ -147,15 +160,10 @@ internal constructor(
                     return it
                 }
             }
+            @OptIn(ExperimentalXrFlagsApi::class) XrFlags.freezeAndPublish()
             val features = getDeviceContextFeatures(context)
-            val xrDeviceCapabilityProviderFactory: XrDeviceCapabilityProviderFactory? =
-                selectProvider(
-                    loadProviders(
-                        XrDeviceCapabilityProviderFactory::class.java,
-                        CAPABILITY_FACTORY_PROVIDERS,
-                    ),
-                    features,
-                )
+            val xrDeviceCapabilityProviderFactory =
+                selectCapabilityProviderFactory(features, excludedFactory = PROJECTED_FACTORY)
             // TODO(b/525421830): Make xrDeviceCapabilityProvider non-nullable.
             val device =
                 XrDevice(
@@ -176,12 +184,14 @@ internal constructor(
                 CoroutineScope(mainDispatcher.immediate + NonCancellable).launch {
                     if (context.lifecycle.currentState == Lifecycle.State.DESTROYED) {
                         synchronized(deviceCache) { deviceCache.remove(context) }
+                        device.close()
                         return@launch
                     }
                     val observer =
                         object : DefaultLifecycleObserver {
                             override fun onDestroy(owner: LifecycleOwner) {
                                 synchronized(deviceCache) { deviceCache.remove(context) }
+                                device.close()
                                 owner.lifecycle.removeObserver(this)
                             }
                         }
@@ -230,6 +240,24 @@ internal constructor(
 
             return PackageManagerUtils.hasXrProjectedSystemService(context)
         }
+
+        /**
+         * Selects the first capability provider factory in [CAPABILITY_FACTORY_PROVIDERS], followed
+         * by any others that the service loader finds, that supports [features] and isn't
+         * [excludedFactory].
+         */
+        internal fun selectCapabilityProviderFactory(
+            features: Set<Feature>,
+            excludedFactory: String,
+        ): XrDeviceCapabilityProviderFactory? =
+            selectProvider(
+                loadProviders(
+                        XrDeviceCapabilityProviderFactory::class.java,
+                        CAPABILITY_FACTORY_PROVIDERS,
+                    )
+                    .filterNot { it.javaClass.name == excludedFactory },
+                features,
+            )
     }
 
     /**

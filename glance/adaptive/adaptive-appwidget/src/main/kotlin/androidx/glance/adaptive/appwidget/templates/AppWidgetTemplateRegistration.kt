@@ -28,6 +28,7 @@ import androidx.glance.adaptive.core.renderer.DefaultRendererRegistration
 import androidx.glance.adaptive.core.renderer.defaultRenderer
 import androidx.glance.adaptive.core.renderer.templateRenderer
 import androidx.glance.adaptive.core.selection.ArchetypeSelector
+import androidx.glance.adaptive.core.selection.SelectedLayoutPlan
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 
 /**
@@ -52,12 +53,12 @@ internal class AppWidgetTemplateRegistration<T : GlanceAdaptiveTemplate>(
  * Returns [remoteCompose] on API 37+ ([Build.VERSION_CODES.CINNAMON_BUN]) when provided, falling
  * back to [remoteViews] when [remoteCompose] is `null`. Below API 37, returns [remoteViews] when
  * provided, or [remoteCompose] when only [remoteCompose] is passed (which throws in
- * [androidx.glance.adaptive.appwidget.renderer.RemoteComposeRenderOutput.toRemoteViews] if rendered
+ * [androidx.glance.adaptive.appwidget.renderer.RemoteComposeRenderResult.toRemoteViews] if rendered
  * below API 37).
  *
  * @throws IllegalArgumentException if both [remoteViews] and [remoteCompose] are `null`.
  */
-internal fun <T : GlanceAdaptiveTemplate, A : Any> selectBackendRenderer(
+internal fun <T : GlanceAdaptiveTemplate, A : SelectedLayoutPlan<T>> selectBackendRenderer(
     remoteViews: RemoteViewsTemplateRenderer<T, AppWidgetSurface, A>? = null,
     remoteCompose: RemoteComposeTemplateRenderer<T, AppWidgetSurface, A>? = null,
 ): ArchetypeRenderer<T, AppWidgetSurface, A, AppWidgetRenderResult> {

@@ -16,10 +16,12 @@
 
 package androidx.appsearch.observer;
 
+import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
 
 import androidx.annotation.RestrictTo;
+import androidx.appsearch.annotation.SdkExtensionApi;
 import androidx.appsearch.app.ExperimentalAppSearchApi;
 import androidx.appsearch.flags.FlaggedApi;
 import androidx.appsearch.flags.Flags;
@@ -58,10 +60,10 @@ import java.util.Map;
  * to use the returned document IDs to look up what has changed.
  *
  * <!--@exportToFramework:ifJetpack()-->
- * @see androidx.appsearch.app.ReadOnlyGlobalSearchSession#getDocumentChangesAsync
+ * @see androidx.appsearch.app.GlobalSearchSession#getDocumentChangesAsync
  * <!--@exportToFramework:else()
  * @if (surface("hidden")) {
- *     :@see androidx.appsearch.app.ReadOnlyGlobalSearchSession#getDocumentChangesAsync
+ *     :@see androidx.appsearch.app.GlobalSearchSession#getDocumentChangesAsync
  * }
  * -->
  */
@@ -71,6 +73,7 @@ import java.util.Map;
 @ExperimentalAppSearchApi
 @SafeParcelable.Class(creator = "DocumentChangeRecordCreator")
 @SuppressWarnings("HiddenSuperclass")
+@SdkExtensionApi(Build.VERSION_CODES.TIRAMISU)
 public final class DocumentChangeRecord implements SafeParcelable {
     /** Creator class for {@link DocumentChangeRecord}. */
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)

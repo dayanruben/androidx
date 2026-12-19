@@ -49,7 +49,7 @@ public class RemoteBitmapGlyph(
 )
 
 /**
- * Typed key-value property passed to [RemoteDocumentWriter.startCustom].
+ * Typed key-value property passed to [RemoteDocumentWriter.custom].
  *
  * Construct instances with the companion [invoke] factories:
  * ```kotlin
@@ -474,8 +474,8 @@ public interface RemotePaintWriter {
  * Resource and expression methods allocate typed handles ([RemoteFloatId], [RemoteStringId],
  * [RemoteBitmapId], and peers). Variable-capable numeric parameters accept [MaybeVariableFloat] so
  * literal floats and dynamic variables stay type-safe. Drawing and layout operations emit
- * sequentially; delimit containers with paired `start*`/`end*` calls (or scoped helpers such as
- * [root] and [loop]), record paint deltas with [writePaint], and serialize with [toByteArray].
+ * sequentially; wrap layout containers with scoped blocks ([root], [box], [row], [column],
+ * [canvas], etc.), record paint deltas with [writePaint], and serialize with [toByteArray].
  *
  * ```kotlin
  * writer.root {
@@ -517,20 +517,16 @@ public interface RemoteDocumentWriter {
     public fun allocateFloatId(): RemoteFloatId
 
     /**
-     * Opens a global hoisting scope so subsequent declarations emit at document root level.
+     * Runs [content] inside a global hoisting scope so declarations emit at document root level,
+     * always closing the scope when [content] exits.
      *
-     * Pair every call with a matching [endGlobal]. Do not nest calls unless the underlying
-     * implementation explicitly supports re-entrant global scopes, as `RemoteComposeWriter`-backed
-     * implementations throw a [RuntimeException] when a global section is already active.
-     */
-    public fun beginGlobal()
-
-    /**
-     * Closes the global hoisting scope opened by [beginGlobal].
+     * Do not nest calls unless the underlying implementation explicitly supports re-entrant global
+     * scopes, as `RemoteComposeWriter`-backed implementations throw a [RuntimeException] when a
+     * global section is already active.
      *
-     * @throws RuntimeException if called without a matching [beginGlobal]
+     * @param content declarations emitted at document root level
      */
-    public fun endGlobal()
+    public fun global(content: () -> Unit)
 
     /**
      * Checks whether the next paint update must emit full state and clears the flag.
@@ -654,6 +650,14 @@ public interface RemoteDocumentWriter {
     public fun addNamedFloat(name: String, initialValue: Float): RemoteFloatId
 
     /**
+     * Associates a host-visible name with an existing float variable ID.
+     *
+     * @param id existing float variable handle
+     * @param name host-visible variable name
+     */
+    public fun setNamedFloat(id: RemoteFloatId, name: String)
+
+    /**
      * Writes a Reverse Polish Notation (RPN) float expression.
      *
      * Tokens combine literal floats, NaN-boxed variable IDs ([RemoteFloatId.toNanFloat]), and
@@ -737,16 +741,6 @@ public interface RemoteDocumentWriter {
      */
     public fun addNamedLong(name: String, initialValue: Long): RemoteLongId
 
-    /**
-     * Associates a host-visible name and variable type tag with an existing variable ID.
-     *
-     * @param id existing variable or resource identifier
-     * @param name host-visible variable name
-     * @param type wire variable type tag (`0` = string, `1` = float, `2` = color, `3` = image, `4`
-     *   = int, `5` = long, `6` = float array / path)
-     */
-    public fun setNamedVariable(id: Int, name: String, type: Int)
-
     // ---- 4. Colors ----
 
     /**
@@ -765,6 +759,14 @@ public interface RemoteDocumentWriter {
      * @return handle to the named color variable
      */
     public fun addNamedColor(name: String, @ColorInt initialColor: Int): RemoteColorId
+
+    /**
+     * Associates a host-visible name with an existing color variable ID.
+     *
+     * @param id existing color variable handle
+     * @param name host-visible color name
+     */
+    public fun setNamedColor(id: RemoteColorId, name: String)
 
     /**
      * Declares a light/dark theme-aware color with explicit fallback ARGB values.
@@ -1014,6 +1016,14 @@ public interface RemoteDocumentWriter {
     public fun addFloatArray(values: FloatArray): RemoteArrayId
 
     /**
+     * Associates a host-visible name with an existing float array resource ID.
+     *
+     * @param id existing float array handle
+     * @param name host-visible variable name
+     */
+    public fun setNamedFloatArray(id: RemoteArrayId, name: String)
+
+    /**
      * Allocates a mutable, dynamically sized float array.
      *
      * @param size element count (literal or float variable)
@@ -1069,6 +1079,14 @@ public interface RemoteDocumentWriter {
      * @return handle to the named bitmap resource
      */
     public fun addNamedBitmap(name: String, image: Any): RemoteBitmapId
+
+    /**
+     * Associates a host-visible name with an existing bitmap resource ID.
+     *
+     * @param id existing bitmap handle
+     * @param name host-visible bitmap name
+     */
+    public fun setNamedBitmap(id: RemoteBitmapId, name: String)
 
     /**
      * Registers an external bitmap referenced by URL.
@@ -1694,27 +1712,7 @@ public interface RemoteDocumentWriter {
     )
 
     /**
-     * Opens a player-side numeric loop container.
-     *
-     * Pair every call with [endLoop], or prefer [loop] for scoped closure.
-     *
-     * @param indexId float variable ID updated on each iteration, or `0` for an anonymous counter
-     * @param from starting loop value
-     * @param step positive increment added after each iteration
-     * @param until exclusive upper loop bound (runs while the loop variable is `< until`)
-     */
-    public fun startLoop(
-        indexId: Int,
-        from: MaybeVariableFloat,
-        step: MaybeVariableFloat,
-        until: MaybeVariableFloat,
-    )
-
-    /** Closes the loop container opened by [startLoop]. */
-    public fun endLoop()
-
-    /**
-     * Emits a scoped player-side loop container, always closing it with [endLoop].
+     * Emits a scoped player-side numeric loop container, always closing it when [content] exits.
      *
      * @param indexId float variable ID updated on each iteration, or `0` for an anonymous counter
      * @param from starting loop value
@@ -1728,128 +1726,86 @@ public interface RemoteDocumentWriter {
         step: MaybeVariableFloat,
         until: MaybeVariableFloat,
         content: () -> Unit,
-    ) {
-        startLoop(indexId, from, step, until)
-        try {
-            content()
-        } finally {
-            endLoop()
-        }
-    }
+    )
 
     /**
-     * Opens a reusable pattern (macro) definition parameterized by [paramIds].
-     *
-     * Pair every call with [endPatternDefine].
+     * Emits a reusable pattern (macro) definition parameterized by [paramIds], always closing it
+     * when [content] exits.
      *
      * @param patternId unique pattern identifier
      * @param paramIds local parameter variable IDs bound during [inflatePattern]
+     * @param content operations emitted inside the pattern body
      */
-    public fun definePattern(patternId: Int, paramIds: IntArray)
-
-    /** Closes the pattern definition opened by [definePattern]. */
-    public fun endPatternDefine()
+    public fun definePattern(patternId: Int, paramIds: IntArray, content: () -> Unit)
 
     /**
-     * Opens an inflation site invoking a pattern defined by [definePattern].
-     *
-     * Pair every call with [endPatternInflation].
+     * Emits an inflation site invoking a pattern defined by [definePattern], always closing it when
+     * [modifiers] exits.
      *
      * @param patternId identifier of the pattern to inflate
      * @param argIds argument variable IDs matching the pattern's parameter list
+     * @param modifiers optional modifier operations attached to the inflated pattern
      */
-    public fun inflatePattern(patternId: Int, argIds: IntArray)
-
-    /** Closes the pattern inflation opened by [inflatePattern]. */
-    public fun endPatternInflation()
+    public fun inflatePattern(patternId: Int, argIds: IntArray, modifiers: () -> Unit = {})
 
     /**
-     * Opens a pattern iteration container over each entry of [collectionId].
-     *
-     * Pair every call with [endPatternForEach].
+     * Emits a pattern iteration container over each entry of [collectionId], always closing it when
+     * [content] exits.
      *
      * @param collectionId ID of the array or list collection to iterate
      * @param itemId local variable ID receiving the current element on each iteration
+     * @param content operations emitted for each element
      */
-    public fun startPatternForEach(collectionId: Int, itemId: Int)
-
-    /** Closes the pattern iteration container opened by [startPatternForEach]. */
-    public fun endPatternForEach()
+    public fun patternForEach(collectionId: Int, itemId: Int, content: () -> Unit)
 
     // ---- 9. Layout Containers ----
 
     /**
-     * Opens the document's root layout container.
-     *
-     * Pair every call with [endRoot], or use [root] for automatic closing.
-     *
-     * @param componentId explicit component ID, or `-1` to auto-generate one
-     * @return resolved component ID assigned to the root layout
-     */
-    public fun startRoot(componentId: Int = -1): Int
-
-    /** Closes the root layout container opened by [startRoot]. */
-    public fun endRoot()
-
-    /**
-     * Emits a scoped root layout container, always closing it with [endRoot].
+     * Emits the document's root layout container, always closing it when [content] exits.
      *
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param content child components and operations emitted inside the root container
      */
-    public fun root(componentId: Int = -1, content: () -> Unit) {
-        startRoot(componentId)
-        try {
-            content()
-        } finally {
-            endRoot()
-        }
-    }
+    public fun root(componentId: Int = -1, content: () -> Unit = {})
 
     /**
-     * Opens a stacked box layout container.
-     *
-     * Pair every call with [endBox].
+     * Emits a stacked box layout container, always closing it when [content] exits.
      *
      * @param horizontalAlignment horizontal child alignment (`1` = start, `2` = center, `3` = end)
      * @param verticalAlignment vertical child alignment (`4` = top, `2` = center, `5` = bottom)
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startBox(
+    public fun box(
         horizontalAlignment: Int,
         verticalAlignment: Int,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the box layout container opened by [startBox]. */
-    public fun endBox()
-
     /**
-     * Opens a fit-box container that displays only the child fitting the available space.
+     * Emits a fit-box layout container, always closing it when [content] exits.
      *
-     * Pair every call with [endFitBox].
+     * Displays only the child that fits the available space.
      *
      * @param horizontalAlignment horizontal child alignment (`1` = start, `2` = center, `3` = end)
      * @param verticalAlignment vertical child alignment (`4` = top, `2` = center, `5` = bottom)
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startFitBox(
+    public fun fitBox(
         horizontalAlignment: Int,
         verticalAlignment: Int,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the fit-box layout container opened by [startFitBox]. */
-    public fun endFitBox()
-
     /**
-     * Opens a horizontal row layout container.
-     *
-     * Pair every call with [endRow].
+     * Emits a horizontal row layout container, always closing it when [content] exits.
      *
      * @param horizontalAlignment horizontal arrangement (`1` = start, `2` = center, `3` = end, `6`
      *   = spaceBetween, `7` = spaceEvenly, `8` = spaceAround)
@@ -1857,22 +1813,19 @@ public interface RemoteDocumentWriter {
      * @param spacedBy horizontal gap between consecutive children in pixels
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startRow(
+    public fun row(
         horizontalAlignment: Int,
         verticalAlignment: Int,
         spacedBy: MaybeVariableFloat = 0f.mvf,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the row layout container opened by [startRow]. */
-    public fun endRow()
-
     /**
-     * Opens a vertical column layout container.
-     *
-     * Pair every call with [endColumn].
+     * Emits a vertical column layout container, always closing it when [content] exits.
      *
      * @param horizontalAlignment horizontal child alignment (`1` = start, `2` = center, `3` = end)
      * @param verticalAlignment vertical arrangement (`4` = top, `2` = center, `5` = bottom, `6` =
@@ -1880,66 +1833,61 @@ public interface RemoteDocumentWriter {
      * @param spacedBy vertical gap between consecutive children in pixels
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startColumn(
+    public fun column(
         horizontalAlignment: Int,
         verticalAlignment: Int,
         spacedBy: MaybeVariableFloat = 0f.mvf,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the column layout container opened by [startColumn]. */
-    public fun endColumn()
-
     /**
-     * Opens a horizontal row container that drops lower-priority children when space is tight.
+     * Emits a collapsible horizontal row container, always closing it when [content] exits.
      *
-     * Pair every call with [endCollapsibleRow].
+     * Drops lower-priority children when space is tight.
      *
      * @param horizontalAlignment horizontal arrangement (`1`, `2`, `3`, `6`, `7`, `8`)
      * @param verticalAlignment vertical child alignment (`4` = top, `2` = center, `5` = bottom)
      * @param spacedBy horizontal gap between visible children in pixels
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startCollapsibleRow(
+    public fun collapsibleRow(
         horizontalAlignment: Int,
         verticalAlignment: Int,
         spacedBy: MaybeVariableFloat = 0f.mvf,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the collapsible row container opened by [startCollapsibleRow]. */
-    public fun endCollapsibleRow()
-
     /**
-     * Opens a vertical column container that drops lower-priority children when space is tight.
+     * Emits a collapsible vertical column container, always closing it when [content] exits.
      *
-     * Pair every call with [endCollapsibleColumn].
+     * Drops lower-priority children when space is tight.
      *
      * @param horizontalAlignment horizontal child alignment (`1` = start, `2` = center, `3` = end)
      * @param verticalAlignment vertical arrangement (`4`, `2`, `5`, `6`, `7`, `8`)
      * @param spacedBy vertical gap between visible children in pixels
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startCollapsibleColumn(
+    public fun collapsibleColumn(
         horizontalAlignment: Int,
         verticalAlignment: Int,
         spacedBy: MaybeVariableFloat = 0f.mvf,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the collapsible column container opened by [startCollapsibleColumn]. */
-    public fun endCollapsibleColumn()
-
     /**
-     * Opens a wrapping flow layout container.
-     *
-     * Pair every call with [endFlow].
+     * Emits a wrapping flow layout container, always closing it when [content] exits.
      *
      * @param positioning horizontal arrangement within each row (`1`, `2`, `3`, `6`, `7`, `8`)
      * @param verticalAlignment vertical arrangement across rows (`4`, `2`, `5`, `6`, `7`, `8`)
@@ -1948,8 +1896,9 @@ public interface RemoteDocumentWriter {
      * @param spacedBy gap between children in pixels
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startFlow(
+    public fun flow(
         positioning: Int,
         verticalAlignment: Int,
         maxItemsInEachRow: Int = Int.MAX_VALUE,
@@ -1957,52 +1906,47 @@ public interface RemoteDocumentWriter {
         spacedBy: MaybeVariableFloat = 0f.mvf,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the flow layout container opened by [startFlow]. */
-    public fun endFlow()
-
     /**
-     * Opens a state-switching layout that transitions between its child layouts by index.
+     * Emits a state-switching layout container, always closing it when [content] exits.
      *
-     * Pair every call with [endStateLayout].
+     * Transitions between its child layouts by [indexId].
      *
      * @param indexId integer variable ID selecting the active child state (0-based)
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child state layouts emitted inside this container
      */
-    public fun startStateLayout(
+    public fun stateLayout(
         indexId: Int,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the state layout container opened by [startStateLayout]. */
-    public fun endStateLayout()
-
     /**
-     * Opens a canvas component for imperative 2D drawing commands.
-     *
-     * Pair every call with [endCanvas].
+     * Emits a canvas container for 2D drawing commands, always closing it when [content] exits.
      *
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this canvas
-     * @return resolved component ID assigned to the canvas
+     * @param content drawing commands emitted inside this canvas, receiving the resolved component
+     *   ID assigned to the canvas
      */
-    public fun startCanvas(componentId: Int = -1, modifiers: () -> Unit = {}): Int
-
-    /** Closes the canvas component opened by [startCanvas]. */
-    public fun endCanvas()
+    public fun canvas(
+        componentId: Int = -1,
+        modifiers: () -> Unit = {},
+        content: (componentId: Int) -> Unit = {},
+    )
 
     /**
-     * Opens a standalone canvas-operations block inside a modifier or draw hook.
+     * Emits a standalone canvas-operations block inside a modifier or draw hook, always closing it
+     * when [content] exits.
      *
-     * Pair every call with [endCanvasOperations].
+     * @param content drawing commands emitted inside the canvas-operations block
      */
-    public fun startCanvasOperations()
-
-    /** Closes the canvas-operations block opened by [startCanvasOperations]. */
-    public fun endCanvasOperations()
+    public fun canvasOperations(content: () -> Unit)
 
     /**
      * Emits a self-contained image layout component.
@@ -2161,30 +2105,27 @@ public interface RemoteDocumentWriter {
     )
 
     /**
-     * Opens a host-extensible custom layout component.
-     *
-     * Pair every call with [endCustom].
+     * Emits a host-extensible custom layout component, always closing it when [content] exits.
      *
      * @param config component type or configuration identifier string
      * @param properties typed input and return properties passed to the custom component
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this component
+     * @param content child components and operations emitted inside this component
      */
-    public fun startCustom(
+    public fun custom(
         config: String,
         properties: List<RemoteCustomProperty>,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
 
-    /** Closes the custom component opened by [startCustom]. */
-    public fun endCustom()
-
     /**
-     * Opens a text input layout: a box whose content displays [textId], which the user can edit on
-     * players with text input support. Experimental; the player writes edits back into the string.
+     * Emits a text input layout container, always closing it when [content] exits.
      *
-     * Pair every call with [endTextInputLayout].
+     * Displays [textId] inside a box that users can edit on players with text input support.
+     * Experimental; the player writes edits back into the string.
      *
      * @param textId handle to the edited string; must be a plain mutable string
      * @param keyboardType keyboard to show (`TextInputLayout.KEYBOARD_*`)
@@ -2198,8 +2139,9 @@ public interface RemoteDocumentWriter {
      * @param contentType what the string holds, for autofill (`TextInputLayout.CONTENT_TYPE_*`)
      * @param componentId explicit component ID, or `-1` to auto-generate one
      * @param modifiers lambda emitting layout modifiers attached to this container
+     * @param content child components and operations emitted inside this container
      */
-    public fun startTextInputLayout(
+    public fun textInputLayout(
         textId: RemoteStringId,
         keyboardType: Int,
         imeAction: Int,
@@ -2210,10 +2152,8 @@ public interface RemoteDocumentWriter {
         contentType: Int,
         componentId: Int = -1,
         modifiers: () -> Unit = {},
+        content: () -> Unit = {},
     )
-
-    /** Closes the text input layout opened by [startTextInputLayout]. */
-    public fun endTextInputLayout()
 
     // ---- 10. Actions ----
 

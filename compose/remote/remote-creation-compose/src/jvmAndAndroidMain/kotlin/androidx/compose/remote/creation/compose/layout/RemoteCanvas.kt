@@ -88,6 +88,66 @@ public class RemoteCanvas(
         buffer.flush(creationState)
     }
 
+    /**
+     * Flushes recorded operations to the underlying creation state.
+     *
+     * @param preserveTrailingSaveRestore When `true`, unwraps open save scopes instead of
+     *   synthesizing closing restores and preserves trailing save/restore boundaries.
+     */
+    public fun flush(preserveTrailingSaveRestore: Boolean) {
+        buffer.flush(creationState, preserveTrailingSaveRestore)
+    }
+
+    /**
+     * Invalidates tracked paint state so the next draw emits a full paint bundle.
+     *
+     * Applies immediately; use [recordPaintReset] when earlier canvas operations are still
+     * buffered.
+     */
+    public fun invalidatePaint() {
+        forceSendingPaint = true
+        tracker.invalidate()
+    }
+
+    /** Records a paint-state reset in the operation buffer for flush-time invalidation. */
+    public fun recordPaintReset() {
+        buffer.recordRenderingOp(CanvasOp.PaintReset { invalidatePaint() })
+    }
+
+    /**
+     * Records a raw drawing operation against the underlying [RemoteDocumentWriter].
+     *
+     * @param roots Expression roots referenced by [action] for CSE and hoisting.
+     * @param switchesCanvas Whether [action] switches the active canvas target.
+     * @param action Callback that writes the drawing operation to the document writer.
+     */
+    public fun recordDrawOp(
+        vararg roots: RemoteValue<*>?,
+        switchesCanvas: Boolean = false,
+        action: (RemoteDocumentWriter) -> Unit,
+    ) {
+        val op = buffer.recordRenderingOp(CanvasOp.Draw(switchesCanvas = switchesCanvas, action))
+        if (roots.isNotEmpty()) {
+            buffer.addRoots(op, *roots)
+        }
+    }
+
+    /**
+     * Records a raw clipping operation against the underlying [RemoteDocumentWriter].
+     *
+     * @param roots Expression roots referenced by [action] for CSE and hoisting.
+     * @param action Callback that writes the clipping operation to the document writer.
+     */
+    public fun recordClipOp(
+        vararg roots: RemoteValue<*>?,
+        action: (RemoteDocumentWriter) -> Unit,
+    ) {
+        val op = buffer.recordRenderingOp(CanvasOp.Clip(action))
+        if (roots.isNotEmpty()) {
+            buffer.addRoots(op, *roots)
+        }
+    }
+
     /** Draws the content of the component. */
     internal fun drawComponentContent() {
         recordRenderingOp { document.drawContent() }
@@ -208,6 +268,11 @@ public class RemoteCanvas(
     /** Restores canvas state to the given [saveCount]. */
     public fun restoreToCount(saveCount: Int) {
         buffer.restoreToCount(saveCount)
+    }
+
+    /** Restores the previous canvas state, or emits a raw restore when [saveCount] is zero. */
+    public fun restoreOrEmit() {
+        buffer.restoreOrEmit()
     }
 
     /**
@@ -1072,17 +1137,17 @@ public class RemoteCanvas(
                 val patternBodySpan = buffer.recordInChildSpan(action)
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, intArrayOf())
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, intArrayOf()) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
             buffer.recordRenderingOp(
                 CanvasOp.Draw { writer ->
-                    writer.inflatePattern(patternId, intArrayOf())
-                    modifier?.let { writeRemoteModifier(it, writer) }
-                    writer.endPatternInflation()
+                    writer.inflatePattern(patternId, intArrayOf()) {
+                        modifier?.let { writeRemoteModifier(it, writer) }
+                    }
                 }
             )
         }
@@ -1109,9 +1174,9 @@ public class RemoteCanvas(
                 val patternBodySpan = buffer.recordInChildSpan { action(formal1) }
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, paramIds)
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, paramIds) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
@@ -1121,9 +1186,9 @@ public class RemoteCanvas(
                         writer.inflatePattern(
                             patternId,
                             intArrayOf(arg1.getPatternArgId(creationState)),
-                        )
-                        modifier?.let { writeRemoteModifier(it, writer) }
-                        writer.endPatternInflation()
+                        ) {
+                            modifier?.let { writeRemoteModifier(it, writer) }
+                        }
                     }
                 )
             buffer.addRoots(opInflate, arg1)
@@ -1155,9 +1220,9 @@ public class RemoteCanvas(
                 val patternBodySpan = buffer.recordInChildSpan { action(formal1, formal2) }
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, paramIds)
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, paramIds) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
@@ -1170,9 +1235,9 @@ public class RemoteCanvas(
                                 arg1.getPatternArgId(creationState),
                                 arg2.getPatternArgId(creationState),
                             ),
-                        )
-                        modifier?.let { writeRemoteModifier(it, writer) }
-                        writer.endPatternInflation()
+                        ) {
+                            modifier?.let { writeRemoteModifier(it, writer) }
+                        }
                     }
                 )
             buffer.addRoots(opInflate, arg1, arg2)
@@ -1208,9 +1273,9 @@ public class RemoteCanvas(
                 val patternBodySpan = buffer.recordInChildSpan { action(formal1, formal2, formal3) }
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, paramIds)
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, paramIds) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
@@ -1224,9 +1289,9 @@ public class RemoteCanvas(
                                 arg2.getPatternArgId(creationState),
                                 arg3.getPatternArgId(creationState),
                             ),
-                        )
-                        modifier?.let { writeRemoteModifier(it, writer) }
-                        writer.endPatternInflation()
+                        ) {
+                            modifier?.let { writeRemoteModifier(it, writer) }
+                        }
                     }
                 )
             buffer.addRoots(opInflate, arg1, arg2, arg3)
@@ -1267,9 +1332,9 @@ public class RemoteCanvas(
                 }
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, paramIds)
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, paramIds) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
@@ -1284,9 +1349,9 @@ public class RemoteCanvas(
                                 arg3.getPatternArgId(creationState),
                                 arg4.getPatternArgId(creationState),
                             ),
-                        )
-                        modifier?.let { writeRemoteModifier(it, writer) }
-                        writer.endPatternInflation()
+                        ) {
+                            modifier?.let { writeRemoteModifier(it, writer) }
+                        }
                     }
                 )
             buffer.addRoots(opInflate, arg1, arg2, arg3, arg4)
@@ -1330,9 +1395,9 @@ public class RemoteCanvas(
                 }
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, paramIds)
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, paramIds) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
@@ -1348,9 +1413,9 @@ public class RemoteCanvas(
                                 arg4.getPatternArgId(creationState),
                                 arg5.getPatternArgId(creationState),
                             ),
-                        )
-                        modifier?.let { writeRemoteModifier(it, writer) }
-                        writer.endPatternInflation()
+                        ) {
+                            modifier?.let { writeRemoteModifier(it, writer) }
+                        }
                     }
                 )
             buffer.addRoots(opInflate, arg1, arg2, arg3, arg4, arg5)
@@ -1399,9 +1464,9 @@ public class RemoteCanvas(
                 }
                 buffer.recordRenderingOp(
                     CanvasOp.Draw { writer ->
-                        writer.definePattern(patternId, paramIds)
-                        patternBodySpan.record(writer, creationState)
-                        writer.endPatternDefine()
+                        writer.definePattern(patternId, paramIds) {
+                            patternBodySpan.record(writer, creationState)
+                        }
                     }
                 )
             }
@@ -1418,9 +1483,9 @@ public class RemoteCanvas(
                                 arg5.getPatternArgId(creationState),
                                 arg6.getPatternArgId(creationState),
                             ),
-                        )
-                        modifier?.let { writeRemoteModifier(it, writer) }
-                        writer.endPatternInflation()
+                        ) {
+                            modifier?.let { writeRemoteModifier(it, writer) }
+                        }
                     }
                 )
             buffer.addRoots(opInflate, arg1, arg2, arg3, arg4, arg5, arg6)
@@ -1448,9 +1513,9 @@ public class RemoteCanvas(
                         ids[i] = creationState.getId(items[i])
                     }
                     val collectionId = writer.addIdList(ids).id
-                    writer.startPatternForEach(collectionId, localItemId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(collectionId, localItemId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         for (i in items.indices) {
@@ -1474,9 +1539,9 @@ public class RemoteCanvas(
                 CanvasOp.Draw { writer ->
                     // RemoteFloatArray requires an ID list so PatternForEach can map elements.
                     val collectionId = array.getIdListForCreationState(creationState)
-                    writer.startPatternForEach(collectionId, localItemId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(collectionId, localItemId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         buffer.addRoots(op, array)
@@ -1497,9 +1562,9 @@ public class RemoteCanvas(
             buffer.recordRenderingOp(
                 CanvasOp.Draw { writer ->
                     val collectionId = creationState.getId(array)
-                    writer.startPatternForEach(collectionId, localItemId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(collectionId, localItemId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         buffer.addRoots(op, array)
@@ -1520,9 +1585,9 @@ public class RemoteCanvas(
             buffer.recordRenderingOp(
                 CanvasOp.Draw { writer ->
                     val collectionId = creationState.getId(array)
-                    writer.startPatternForEach(collectionId, localItemId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(collectionId, localItemId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         buffer.addRoots(op, array)
@@ -1577,9 +1642,9 @@ public class RemoteCanvas(
                                 .id
                     }
                     val outerListId = writer.addIdList(tupleIds).id
-                    writer.startPatternForEach(outerListId, localTupleId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(outerListId, localTupleId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         for (i in items1.indices) buffer.addRoots(op, items1[i])
@@ -1645,9 +1710,9 @@ public class RemoteCanvas(
                                 .id
                     }
                     val outerListId = writer.addIdList(tupleIds).id
-                    writer.startPatternForEach(outerListId, localTupleId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(outerListId, localTupleId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         for (i in items1.indices) buffer.addRoots(op, items1[i])
@@ -1722,9 +1787,9 @@ public class RemoteCanvas(
                                 .id
                     }
                     val outerListId = writer.addIdList(tupleIds).id
-                    writer.startPatternForEach(outerListId, localTupleId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(outerListId, localTupleId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         for (i in items1.indices) buffer.addRoots(op, items1[i])
@@ -1807,9 +1872,9 @@ public class RemoteCanvas(
                                 .id
                     }
                     val outerListId = writer.addIdList(tupleIds).id
-                    writer.startPatternForEach(outerListId, localTupleId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(outerListId, localTupleId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         for (i in items1.indices) buffer.addRoots(op, items1[i])
@@ -1900,9 +1965,9 @@ public class RemoteCanvas(
                                 .id
                     }
                     val outerListId = writer.addIdList(tupleIds).id
-                    writer.startPatternForEach(outerListId, localTupleId)
-                    childSpan.record(writer, creationState)
-                    writer.endPatternForEach()
+                    writer.patternForEach(outerListId, localTupleId) {
+                        childSpan.record(writer, creationState)
+                    }
                 }
             )
         for (i in items1.indices) buffer.addRoots(op, items1[i])
@@ -1913,22 +1978,29 @@ public class RemoteCanvas(
         for (i in items6.indices) buffer.addRoots(op, items6[i])
     }
 
-    /** Starts a state layout. */
-    public fun startStateLayout(
+    /**
+     * Emits a state layout container that displays the child matching [currentStateId].
+     *
+     * @param modifier the [RemoteModifier] applied to this container
+     * @param currentStateId integer variable ID selecting the active child state (0-based)
+     * @param content child state layouts or drawing commands emitted inside this container
+     */
+    public fun stateLayout(
         modifier: RemoteModifier = RemoteModifier,
         currentStateId: Int,
+        content: () -> Unit = {},
     ) {
-        val writeModifiers = creationState.prepareModifiers(modifier)
-        recordRenderingOp {
-            document.startStateLayout(currentStateId, componentId = writeModifiers.componentId) {
-                writeModifiers(document)
-            }
+        val childSpan = buffer.recordInChildSpan(content)
+        if (buffer.enableOptimizations) {
+            buffer.optimizeSpan(childSpan)
         }
-    }
-
-    /** Ends a state layout. */
-    public fun endStateLayout() {
-        recordRenderingOp { document.endStateLayout() }
+        buffer.recordRenderingOp(
+            CanvasOp.StateLayout(modifier, currentStateId, childSpan) { writer, state ->
+                forceSendingPaint = true
+                childSpan.record(writer, state)
+                forceSendingPaint = true
+            }
+        )
     }
 }
 

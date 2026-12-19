@@ -16,11 +16,13 @@
 
 package androidx.appsearch.observer;
 
+import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
 
 import androidx.annotation.RestrictTo;
 import androidx.appsearch.annotation.HideInPlatform;
+import androidx.appsearch.annotation.SdkExtensionApi;
 import androidx.appsearch.app.ExperimentalAppSearchApi;
 import androidx.appsearch.flags.FlaggedApi;
 import androidx.appsearch.flags.Flags;
@@ -35,11 +37,11 @@ import org.jspecify.annotations.Nullable;
 /**
  * <!--@exportToFramework:ifJetpack()-->
  * An opaque token used to retrieve a page of document changes from
- * {@link androidx.appsearch.app.ReadOnlyGlobalSearchSession#getDocumentChangesAsync}.
+ * {@link androidx.appsearch.app.GlobalSearchSession#getDocumentChangesAsync}.
  * <!--@exportToFramework:else()
  * An opaque token used to retrieve a page of document changes
  * {@if (surface("hidden")) {
- *     from {@link androidx.appsearch.app.ReadOnlyGlobalSearchSession#getDocumentChangesAsync}.
+ *     from {@link androidx.appsearch.app.GlobalSearchSession#getDocumentChangesAsync}.
  * } else {
  *     from AppSearch.
  * }}
@@ -55,6 +57,7 @@ import org.jspecify.annotations.Nullable;
 @ExperimentalAppSearchApi
 @SafeParcelable.Class(creator = "OfflineObserverPaginationTokenCreator")
 @SuppressWarnings("HiddenSuperclass")
+@SdkExtensionApi(Build.VERSION_CODES.TIRAMISU)
 public final class OfflineObserverPaginationToken implements SafeParcelable {
     /** Creator class for {@link OfflineObserverPaginationToken}. */
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)

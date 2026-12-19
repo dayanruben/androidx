@@ -19,12 +19,15 @@ package androidx.glance.adaptive.appwidget
 import android.app.Activity
 import android.content.Context
 import android.widget.RemoteViews
-import androidx.glance.adaptive.appwidget.renderer.RemoteViewsRenderOutput
+import androidx.glance.adaptive.appwidget.renderer.AppWidgetRenderResult
+import androidx.glance.adaptive.appwidget.renderer.RemoteViewsRenderResult
 import androidx.glance.adaptive.appwidget.selection.AppWidgetSurface
 import androidx.glance.adaptive.core.GlanceAdaptiveWidgetDelegate
 import androidx.glance.adaptive.core.GlanceAdaptiveWidgetManager
 import androidx.glance.adaptive.core.WidgetInstanceInfo
+import androidx.glance.adaptive.core.renderer.TemplateRenderResult
 import androidx.glance.adaptive.core.renderer.TemplateRenderer
+import androidx.glance.adaptive.core.selection.GlanceSurface
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
 import androidx.test.core.app.ApplicationProvider
@@ -67,6 +70,23 @@ class GlanceAdaptiveAppWidgetManagerTest {
             callCount++
             return emptyList()
         }
+
+        override fun <T : GlanceAdaptiveTemplate> registerRenderer(
+            widgetName: String,
+            surface: GlanceSurface,
+            templateClass: Class<T>,
+            renderer: TemplateRenderer<T>,
+        ) {
+            callCount++
+        }
+
+        override fun <T : GlanceAdaptiveTemplate> unregisterRenderer(
+            widgetName: String,
+            surface: GlanceSurface,
+            templateClass: Class<T>,
+        ) {
+            callCount++
+        }
     }
 
     /** Arguments of one [GlanceAdaptiveAppWidgetDelegate.requestPin] call. */
@@ -82,10 +102,12 @@ class GlanceAdaptiveAppWidgetManagerTest {
         val widgetId: String?,
     )
 
-    /** AppWidget delegate that records the previews, pin requests, and configuration results. */
+    /** AppWidget delegate that records the previews, pin requests, and configuration calls. */
     private class FakeAppWidgetDelegate : GlanceAdaptiveAppWidgetDelegate {
         val setPreviewCalls = mutableListOf<Pair<String, GlanceAdaptiveTemplate>>()
         val requestPinCalls = mutableListOf<RequestPinCall>()
+        val getWidgetIdCalls = mutableListOf<Activity>()
+        var widgetIdToReturn: String? = null
         val setConfigurationResultCalls = mutableListOf<SetConfigurationResultCall>()
 
         override suspend fun pushUpdate(
@@ -96,6 +118,19 @@ class GlanceAdaptiveAppWidgetManagerTest {
 
         override suspend fun getActiveInstances(widgetName: String): List<WidgetInstanceInfo> =
             emptyList()
+
+        override fun <T : GlanceAdaptiveTemplate> registerRenderer(
+            widgetName: String,
+            surface: GlanceSurface,
+            templateClass: Class<T>,
+            renderer: TemplateRenderer<T>,
+        ) {}
+
+        override fun <T : GlanceAdaptiveTemplate> unregisterRenderer(
+            widgetName: String,
+            surface: GlanceSurface,
+            templateClass: Class<T>,
+        ) {}
 
         override suspend fun setPreview(widgetName: String, previewData: GlanceAdaptiveTemplate) {
             setPreviewCalls += widgetName to previewData
@@ -108,6 +143,11 @@ class GlanceAdaptiveAppWidgetManagerTest {
         ): Boolean {
             requestPinCalls += RequestPinCall(widgetName, widgetId, initialData)
             return true
+        }
+
+        override fun getWidgetId(activity: Activity): String? {
+            getWidgetIdCalls += activity
+            return widgetIdToReturn
         }
 
         override fun setConfigurationResult(activity: Activity, widgetId: String?) {
@@ -202,6 +242,40 @@ class GlanceAdaptiveAppWidgetManagerTest {
     }
 
     @Test
+    fun getWidgetId_withAppWidgetDelegate_forwardsToDelegate() {
+        val delegate = FakeAppWidgetDelegate().apply { widgetIdToReturn = "window_lunch" }
+        val manager = GlanceAdaptiveWidgetManager(delegate)
+        val activity = Robolectric.buildActivity(Activity::class.java).get()
+
+        val result = manager.getWidgetId(activity = activity)
+
+        assertThat(result).isEqualTo("window_lunch")
+        assertThat(delegate.getWidgetIdCalls).containsExactly(activity)
+    }
+
+    @Test
+    fun getWidgetId_withAppWidgetDelegateReturningNull_returnsNull() {
+        val delegate = FakeAppWidgetDelegate().apply { widgetIdToReturn = null }
+        val manager = GlanceAdaptiveWidgetManager(delegate)
+        val activity = Robolectric.buildActivity(Activity::class.java).get()
+
+        val result = manager.getWidgetId(activity = activity)
+
+        assertThat(result).isNull()
+        assertThat(delegate.getWidgetIdCalls).containsExactly(activity)
+    }
+
+    @Test
+    fun getWidgetId_withNonAppWidgetDelegate_throwsIllegalStateException() {
+        val delegate = OtherSurfaceDelegate()
+        val manager = GlanceAdaptiveWidgetManager(delegate)
+        val activity = Robolectric.buildActivity(Activity::class.java).get()
+
+        assertThrows(IllegalStateException::class.java) { manager.getWidgetId(activity = activity) }
+        assertThat(delegate.callCount).isEqualTo(0)
+    }
+
+    @Test
     fun setConfigurationResult_withAppWidgetDelegate_forwardsToDelegate() {
         val delegate = FakeAppWidgetDelegate()
         val manager = GlanceAdaptiveWidgetManager(delegate)
@@ -241,13 +315,12 @@ class GlanceAdaptiveAppWidgetManagerTest {
     fun registerRenderer_withAppWidgetDelegate_overridesRendererForWidget() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val remoteViews = RemoteViews(context.packageName, android.R.layout.simple_list_item_1)
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val manager = GlanceAdaptiveWidgetManager(context)
 
-        manager.registerRenderer(
+        manager.registerRenderer<TestTemplate>(
             widgetName = "track_widget",
             surface = AppWidgetSurface.MOBILE_LOCK_SCREEN,
-            renderer =
-                TemplateRenderer { _: TestTemplate, _ -> RemoteViewsRenderOutput(remoteViews) },
+            renderer = { _, _ -> AppWidgetRenderResult.fromRemoteViews { _, _ -> remoteViews } },
         )
 
         val output =
@@ -256,7 +329,7 @@ class GlanceAdaptiveAppWidgetManagerTest {
                 AppWidgetSurface.MOBILE_LOCK_SCREEN,
                 widgetName = "track_widget",
             )
-        assertThat(output).isInstanceOf(RemoteViewsRenderOutput::class.java)
+        assertThat(output).isInstanceOf(RemoteViewsRenderResult::class.java)
         assertThat(output.toRemoteViews(context, GlanceSurfaceSize(0, 0)))
             .isSameInstanceAs(remoteViews)
         // Other widgets and surfaces are left to the defaults, and TestTemplate has none.
@@ -277,19 +350,91 @@ class GlanceAdaptiveAppWidgetManagerTest {
     }
 
     @Test
-    fun registerRenderer_withNonAppWidgetDelegate_throwsIllegalStateException() {
-        val delegate = OtherSurfaceDelegate()
-        val manager = GlanceAdaptiveWidgetManager(delegate)
+    fun registerRenderer_withNonAppWidgetSurface_throwsIllegalArgumentException() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
+        val existingViews = RemoteViews(context.packageName, android.R.layout.simple_list_item_1)
+        manager.registerRenderer<TestTemplate>(
+            widgetName = "track_widget",
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+            renderer = { _, _ -> AppWidgetRenderResult.fromRemoteViews { _, _ -> existingViews } },
+        )
 
-        assertThrows(IllegalStateException::class.java) {
-            manager.registerRenderer(
+        assertThrows(IllegalArgumentException::class.java) {
+            manager.registerRenderer<TestTemplate>(
                 widgetName = "track_widget",
-                surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
-                renderer = TemplateRenderer { _: TestTemplate, _ -> error("Never rendered") },
+                surface = GlanceSurface.fromTag("other_surface"),
+                renderer = { _, _ -> error("Never rendered") },
             )
         }
-        assertThat(delegate.callCount).isEqualTo(0)
-        assertThrows(IllegalStateException::class.java) {
+        assertThrows(IllegalArgumentException::class.java) {
+            manager.registerRenderer<TestTemplate>(
+                widgetName = "track_widget",
+                surface = GlanceSurface.fromTag(AppWidgetSurface.MOBILE_HOME_SCREEN.tag),
+                renderer = { _, _ -> error("Never rendered") },
+            )
+        }
+        val rendered =
+            AppWidgetTemplateRegistry.render(
+                TestTemplate(),
+                AppWidgetSurface.MOBILE_HOME_SCREEN,
+                widgetName = "track_widget",
+            )
+        assertThat(rendered.toRemoteViews(context, GlanceSurfaceSize(0, 0)))
+            .isSameInstanceAs(existingViews)
+    }
+
+    @Test
+    fun registerRenderer_forwardsTemplateAndSurface_andReplacesPreviousOverride() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
+        val firstViews = RemoteViews(context.packageName, android.R.layout.simple_list_item_1)
+        val secondViews = RemoteViews(context.packageName, android.R.layout.simple_list_item_2)
+        var observedTemplate: GlanceAdaptiveTemplate? = null
+        var observedSurface: GlanceSurface? = null
+
+        manager.registerRenderer<TestTemplate>(
+            widgetName = "track_widget",
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+            renderer = { _, _ -> AppWidgetRenderResult.fromRemoteViews { _, _ -> firstViews } },
+        )
+        val sharedRenderer =
+            TemplateRenderer<GlanceAdaptiveTemplate> { template, surface ->
+                observedTemplate = template
+                observedSurface = surface
+                AppWidgetRenderResult.fromRemoteViews { _, _ -> secondViews }
+            }
+        manager.registerRenderer<TestTemplate>(
+            widgetName = "track_widget",
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+            renderer = sharedRenderer,
+        )
+
+        val template = TestTemplate()
+        val placedSurface =
+            AppWidgetSurface.MOBILE_HOME_SCREEN.withDimensions(GlanceSurfaceSize(200, 100))
+        val output =
+            AppWidgetTemplateRegistry.render(template, placedSurface, widgetName = "track_widget")
+
+        assertThat(observedTemplate).isSameInstanceAs(template)
+        assertThat(observedSurface).isSameInstanceAs(placedSurface)
+        assertThat(output.toRemoteViews(context, GlanceSurfaceSize(200, 100)))
+            .isSameInstanceAs(secondViews)
+    }
+
+    @Test
+    fun registerRenderer_returningNonAppWidgetResult_throwsIllegalArgumentExceptionOnRender() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
+        val foreignResult = object : TemplateRenderResult() {}
+
+        manager.registerRenderer<TestTemplate>(
+            widgetName = "track_widget",
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+            renderer = { _, _ -> foreignResult },
+        )
+
+        assertThrows(IllegalArgumentException::class.java) {
             AppWidgetTemplateRegistry.render(
                 TestTemplate(),
                 AppWidgetSurface.MOBILE_HOME_SCREEN,
@@ -300,7 +445,8 @@ class GlanceAdaptiveAppWidgetManagerTest {
 
     @Test
     fun registerRenderer_withBaseTemplateType_throwsIllegalArgumentException() {
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
 
         assertThrows(IllegalArgumentException::class.java) {
             manager.registerRenderer(
@@ -316,7 +462,8 @@ class GlanceAdaptiveAppWidgetManagerTest {
     fun registerAndUnregisterRenderer_withAbstractTemplateSubclass_succeeds() {
         // R8 full mode marks uninstantiated concrete template classes ACC_ABSTRACT, so
         // registerRenderer and unregisterRenderer must accept abstract template subclasses.
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
 
         manager.registerRenderer<AbstractTestTemplate>(
             widgetName = "track_widget",
@@ -350,7 +497,8 @@ class GlanceAdaptiveAppWidgetManagerTest {
 
     @Test
     fun registerRenderer_withBlankWidgetName_throwsIllegalArgumentException() {
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
 
         assertThrows(IllegalArgumentException::class.java) {
             manager.registerRenderer(
@@ -375,12 +523,12 @@ class GlanceAdaptiveAppWidgetManagerTest {
         val customViews = RemoteViews(context.packageName, android.R.layout.simple_list_item_2)
         AppWidgetTemplateRegistry.registerDefault(
             TestTemplate::class.java,
-            { _, _ -> RemoteViewsRenderOutput(defaultViews) },
+            { _, _ -> RemoteViewsRenderResult(defaultViews) },
         )
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val manager = GlanceAdaptiveWidgetManager(context)
         val customRenderer =
-            TemplateRenderer<TestTemplate, AppWidgetSurface, RemoteViewsRenderOutput> { _, _ ->
-                RemoteViewsRenderOutput(customViews)
+            TemplateRenderer<TestTemplate> { _, _ ->
+                RemoteViewsRenderResult(customViews)
             }
         manager.registerRenderer(
             "track_widget",
@@ -429,7 +577,8 @@ class GlanceAdaptiveAppWidgetManagerTest {
 
     @Test
     fun unregisterRenderer_whenNotRegistered_isNoOp() {
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
 
         manager.unregisterRenderer<TestTemplate>(
             widgetName = "track_widget",
@@ -438,22 +587,41 @@ class GlanceAdaptiveAppWidgetManagerTest {
     }
 
     @Test
-    fun unregisterRenderer_withNonAppWidgetDelegate_throwsIllegalStateException() {
-        val delegate = OtherSurfaceDelegate()
-        val manager = GlanceAdaptiveWidgetManager(delegate)
+    fun unregisterRenderer_withNonAppWidgetSurface_throwsIllegalArgumentException() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
+        manager.registerRenderer<TestTemplate>(
+            widgetName = "track_widget",
+            surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+            renderer = { _, _ -> error("Never rendered") },
+        )
 
-        assertThrows(IllegalStateException::class.java) {
+        assertThrows(IllegalArgumentException::class.java) {
             manager.unregisterRenderer<TestTemplate>(
                 widgetName = "track_widget",
-                surface = AppWidgetSurface.MOBILE_HOME_SCREEN,
+                surface = GlanceSurface.fromTag("other_surface"),
             )
         }
-        assertThat(delegate.callCount).isEqualTo(0)
+        assertThrows(IllegalArgumentException::class.java) {
+            manager.unregisterRenderer<TestTemplate>(
+                widgetName = "track_widget",
+                surface = GlanceSurface.fromTag(AppWidgetSurface.MOBILE_HOME_SCREEN.tag),
+            )
+        }
+        assertThat(
+                AppWidgetTemplateRegistry.hasOverride(
+                    "track_widget",
+                    TestTemplate::class.java,
+                    AppWidgetSurface.MOBILE_HOME_SCREEN,
+                )
+            )
+            .isTrue()
     }
 
     @Test
     fun unregisterRenderer_withBaseTemplateType_throwsIllegalArgumentException() {
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
 
         assertThrows(IllegalArgumentException::class.java) {
             manager.unregisterRenderer<GlanceAdaptiveTemplate>(
@@ -465,7 +633,8 @@ class GlanceAdaptiveAppWidgetManagerTest {
 
     @Test
     fun unregisterRenderer_withBlankWidgetName_throwsIllegalArgumentException() {
-        val manager = GlanceAdaptiveWidgetManager(FakeAppWidgetDelegate())
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = GlanceAdaptiveWidgetManager(context)
 
         assertThrows(IllegalArgumentException::class.java) {
             manager.unregisterRenderer<TestTemplate>(
@@ -488,12 +657,6 @@ class GlanceAdaptiveAppWidgetManagerTest {
         val memberNames = GlanceAdaptiveWidgetManager::class.java.methods.map { it.name }
 
         assertThat(memberNames)
-            .containsNoneOf(
-                "setPreview",
-                "requestPin",
-                "setConfigurationResult",
-                "registerRenderer",
-                "unregisterRenderer",
-            )
+            .containsNoneOf("setPreview", "requestPin", "getWidgetId", "setConfigurationResult")
     }
 }

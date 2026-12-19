@@ -25,16 +25,19 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.view.Display
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.xr.runtime.PackageManagerUtils.XR_PROJECTED_SYSTEM_FEATURE
 import androidx.xr.runtime.interfaces.Feature
+import androidx.xr.runtime.interfaces.XrFlags as XrFlagsInterface
 import androidx.xr.runtime.manifest.FEATURE_XR_API_SPATIAL
 import androidx.xr.runtime.testing.XrDeviceTestRule
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
+import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Rule
@@ -68,6 +71,26 @@ class XrDeviceTest {
         StubPerceptionRuntime.TestPermissions.forEach { permission ->
             shadowApplication.grantPermissions(permission)
         }
+    }
+
+    @OptIn(ExperimentalXrFlagsApi::class)
+    @After
+    fun tearDown() {
+        XrFlags.resetForTesting()
+    }
+
+    @OptIn(ExperimentalXrFlagsApi::class)
+    @Test
+    fun getCurrentDevice_syncsAndFreezesXrFlags() {
+        XrFlags.isLegacyOpenXrEnabled = false
+        XrFlags.isSpatialEntitiesEnabled = true
+
+        XrDevice.getCurrentDevice(activity)
+
+        assertThat(XrFlagsInterface.instance.isLegacyOpenXrEnabled)
+            .isEqualTo(XrFlags.isLegacyOpenXrEnabled)
+        assertThat(XrFlagsInterface.instance.isSpatialEntitiesEnabled)
+            .isEqualTo(XrFlags.isSpatialEntitiesEnabled)
     }
 
     @Test
@@ -111,6 +134,16 @@ class XrDeviceTest {
     }
 
     @Test
+    fun getCurrentDevice_whenActivityDestroyed_closesCapabilityProvider() {
+        activityController.create()
+        val device = XrDevice.getCurrentDevice(activity)
+
+        activityController.destroy()
+
+        assertThat(device.getLifecycle().currentState).isEqualTo(Lifecycle.State.DESTROYED)
+    }
+
+    @Test
     fun getCurrentDevice_withExtensions_addsExtensionsAndReturnsDevice() {
         androidx.xr.runtime.internal.XrInstanceManager.resetInitForTesting()
 
@@ -120,6 +153,21 @@ class XrDeviceTest {
 
         assertThat(device).isNotNull()
         assertThat(extraExtensions).containsExactly("XR_ANDROID_trackables_marker")
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.BAKLAVA])
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.BAKLAVA)
+    fun getCurrentDevice_projectedDevice_usesDeprecatedProjectedProvider() {
+        // Robolectric devices report no features unless their fingerprint looks real.
+        ShadowBuild.setFingerprint("a_real_device")
+        val virtualDevice = TestVirtualDevice(context, PROJECTED_DEVICE_NAME)
+
+        val device = XrDevice.getCurrentDevice(context.createDeviceContext(virtualDevice.deviceId))
+
+        // The lifecycle of an XrDevice comes from its capability provider.
+        assertThat(device.getLifecycle().javaClass.name)
+            .isEqualTo("androidx.xr.projected.ProjectedDeviceLifecycle")
     }
 
     @Test
@@ -254,6 +302,31 @@ class XrDeviceTest {
     fun toFormFactor_withoutXrFeatures_returnsHandheld() {
         assertThat(setOf(Feature.FULLSTACK).toFormFactor()).isEqualTo(FormFactor.HANDHELD)
         assertThat(emptySet<Feature>().toFormFactor()).isEqualTo(FormFactor.HANDHELD)
+    }
+
+    @Test
+    fun selectCapabilityProviderFactory_deprecatedProjectedExcluded_selectsRuntimeProjected() {
+        // DeviceTracker excludes the deprecated androidx.xr.projected factory.
+        val factory =
+            XrDevice.selectCapabilityProviderFactory(
+                setOf(Feature.FULLSTACK, Feature.PROJECTED),
+                excludedFactory = LEGACY_PROJECTED_FACTORY,
+            )
+
+        assertThat(factory?.javaClass?.name).isEqualTo(RUNTIME_PROJECTED_FACTORY)
+    }
+
+    @Test
+    fun selectCapabilityProviderFactory_runtimeProjectedExcluded_selectsDeprecatedProjected() {
+        // getCurrentDevice excludes the runtime-projected factory, which comes first in the list,
+        // to use the deprecated androidx.xr.projected factory.
+        val factory =
+            XrDevice.selectCapabilityProviderFactory(
+                setOf(Feature.FULLSTACK, Feature.PROJECTED),
+                excludedFactory = RUNTIME_PROJECTED_FACTORY,
+            )
+
+        assertThat(factory?.javaClass?.name).isEqualTo(LEGACY_PROJECTED_FACTORY)
     }
 
     @Test
@@ -414,6 +487,10 @@ class XrDeviceTest {
     }
 
     companion object {
+        private const val RUNTIME_PROJECTED_FACTORY =
+            "androidx.xr.runtime.projected.ProjectedDeviceCapabilityProviderFactory"
+        private const val LEGACY_PROJECTED_FACTORY =
+            "androidx.xr.projected.ProjectedDeviceCapabilityProviderFactory"
         private const val PROJECTED_SERVICE_PACKAGE_NAME = "com.system.service"
         private const val PROJECTED_SERVICE_CLASS_NAME = "com.system.service.ProjectedService"
 
