@@ -1,5 +1,5 @@
 /*
- * Copyright 2022 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,15 +14,19 @@
  * limitations under the License.
  */
 
-package androidx.compose.material3
+package androidx.glance.adaptive.samples
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.tooling.preview.PreviewParameter
+import androidx.glance.wear.core.WearWidgetParams
+import androidx.glance.wear.tooling.preview.GlanceWearWidgetPreview
+import androidx.glance.wear.tooling.preview.SquircleAllWidgetPreviewParams
 
+@Preview
 @Composable
-internal actual fun getWindowContainerHeight(): Dp =
-    // TODO(b/372046254): [LocalConfiguration] shouldn't be used for layout calculation.
-    //  Replace to `WindowInfo.containerSize` once available
-    LocalConfiguration.current.screenHeightDp.dp
+private fun WearQuickActionsPreview(
+    @PreviewParameter(SquircleAllWidgetPreviewParams::class) params: WearWidgetParams
+) {
+    GlanceWearWidgetPreview(widget = WorkoutsQuickActionsWearWidget(), params = params)
+}

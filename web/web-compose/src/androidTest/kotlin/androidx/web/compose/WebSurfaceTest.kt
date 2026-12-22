@@ -1855,6 +1855,82 @@ class WebSurfaceTest {
     }
 
     @Test
+    fun testTapsStillWorkAfterLongPressingLink() {
+        lateinit var bridge: WebViewBridge
+        var dragStarted = false
+
+        composeTestRule.setContent {
+            WebSurface(
+                content = webContent,
+                modifier =
+                    Modifier.size(150.dp)
+                        .testTag("surface")
+                        .dragAndDropTarget(
+                            shouldStartDragAndDrop = {
+                                dragStarted = true
+                                false
+                            },
+                            target =
+                                object : DragAndDropTarget {
+                                    override fun onDrop(event: DragAndDropEvent) = false
+                                },
+                        ),
+                bridgeFactory = { WebViewBridge(it).also { b -> bridge = b } },
+            )
+        }
+
+        bridge.loadHtml(
+            """
+            <html>
+            <body style='margin:0;'>
+                <a href='https://example.com'
+                   style='display:block;width:100vw;height:100vh;'
+                   ondragend='window.dragEnds = (window.dragEnds || 0) + 1'
+                   onclick='event.preventDefault(); window.clicks = (window.clicks || 0) + 1'>
+                   Link
+                </a>
+            </body>
+            </html>
+            """
+        )
+
+        val location = IntArray(2)
+        composeTestRule.runOnIdle { bridge.getLocationOnScreen(location) }
+        val centerX = location[0] + bridge.width / 2f
+        val centerY = location[1] + bridge.height / 2f
+
+        // Real touch input so WindowManager runs the system drag lifecycle.
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val downTime = SystemClock.uptimeMillis()
+        fun injectTouch(action: Int) {
+            val event =
+                MotionEvent.obtain(
+                    downTime,
+                    SystemClock.uptimeMillis(),
+                    action,
+                    centerX,
+                    centerY,
+                    0,
+                )
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            uiAutomation.injectInputEvent(event, /* sync= */ true)
+            event.recycle()
+        }
+
+        injectTouch(MotionEvent.ACTION_DOWN)
+        try {
+            composeTestRule.waitUntil(TIMEOUT_MS) { dragStarted }
+        } finally {
+            injectTouch(MotionEvent.ACTION_UP)
+        }
+
+        composeTestRule.waitUntil(TIMEOUT_MS) { bridge.evaluateJs("window.dragEnds") == "1" }
+
+        composeTestRule.onNodeWithTag("surface").performClick()
+        composeTestRule.waitUntil(TIMEOUT_MS) { bridge.evaluateJs("window.clicks") == "1" }
+    }
+
+    @Test
     fun testWindowInsetsDispatchedToBridgeAndPreservedForSiblingAndroidView() {
         lateinit var hostView: View
         var bridgeSawInsets = false
@@ -2433,6 +2509,53 @@ class WebSurfaceTest {
         </html>
         """
 
+    @Test
+    @SdkSuppress(minSdkVersion = 26)
+    fun testNoBridgeWebSurfaceRendersScrollsAndNestedScrolls() {
+        val listState = LazyListState()
+        composeTestRule.setContent {
+            val content = retainWebContent(initialUrl = RED_GREEN_PAGE_URL)
+            LazyColumn(state = listState, modifier = Modifier.size(150.dp, 200.dp)) {
+                item {
+                    WebSurface(
+                        content = content,
+                        modifier = Modifier.size(150.dp, 200.dp).testTag("no_bridge_surface"),
+                    )
+                }
+                item { Spacer(Modifier.size(150.dp, 100.dp)) }
+            }
+        }
+
+        // Verify initial red top half renders without WebViewBridge (async scrolling path).
+        composeTestRule.waitUntil(TIMEOUT_MS) {
+            val bitmap =
+                composeTestRule
+                    .onNodeWithTag("no_bridge_surface")
+                    .captureToImage()
+                    .asAndroidBitmap()
+            bitmap.getPixel(bitmap.width / 2, TOP_SAMPLE_Y_PX) == Color.RED
+        }
+
+        // Scroll inside the page until the red top scrolls off and green is at the top.
+        composeTestRule.onNodeWithTag("no_bridge_surface").performTouchInput { swipeUp() }
+        composeTestRule.waitUntil(TIMEOUT_MS) {
+            val bitmap =
+                composeTestRule
+                    .onNodeWithTag("no_bridge_surface")
+                    .captureToImage()
+                    .asAndroidBitmap()
+            bitmap.getPixel(bitmap.width / 2, TOP_SAMPLE_Y_PX) == Color.GREEN
+        }
+
+        // Swipe past the 2000px green body so overscroll chains into the parent LazyColumn.
+        repeat(OVERSCROLL_SWIPE_COUNT) {
+            composeTestRule.onNodeWithTag("no_bridge_surface").performTouchInput { swipeUp() }
+        }
+        composeTestRule.waitUntil(TIMEOUT_MS) {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+
     private fun findNodeByText(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
         if (node == null) return null
         if (node.text?.toString() == text || node.contentDescription?.toString() == text) {
@@ -2470,5 +2593,23 @@ class WebSurfaceTest {
 
         // The page's and the list's scroll ranges together.
         private const val SWIPE_BACK_DISTANCE_DP = 300
+
+        // Sample slightly below the top edge to stay inside the 150px red header before scrolling.
+        private const val TOP_SAMPLE_Y_PX = 10
+
+        // Enough upward swipes to exhaust the 2000px body and chain overscroll to the LazyColumn.
+        private const val OVERSCROLL_SWIPE_COUNT = 6
+
+        private val RED_GREEN_PAGE_URL =
+            """
+            data:text/html,<html><head>
+            <meta name='viewport' content='width=device-width,initial-scale=1'>
+            </head><body style='margin:0;'>
+            <div style='height:150px;background:rgb(255,0,0);'></div>
+            <div style='height:2000px;background:rgb(0,255,0);'></div>
+            </body></html>
+            """
+                .trimIndent()
+                .replace("\n", "")
     }
 }

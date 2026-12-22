@@ -28,6 +28,7 @@ import static androidx.camera.video.internal.encoder.EncoderImpl.InternalState.R
 import static androidx.camera.video.internal.encoder.EncoderImpl.InternalState.STARTED;
 import static androidx.camera.video.internal.encoder.EncoderImpl.InternalState.STOPPING;
 import static androidx.camera.video.internal.utils.CodecUtil.createCodec;
+import static androidx.camera.video.internal.utils.CodecUtil.isCodec2;
 import static androidx.core.util.Preconditions.checkState;
 
 import static java.util.Objects.requireNonNull;
@@ -207,7 +208,7 @@ public class EncoderImpl implements Encoder {
     private final String mCodecName;
     /** The config of an audio encoder, or {@code null} for a video encoder. */
     private final @Nullable AudioEncoderConfig mAudioEncoderConfig;
-    private final boolean mCodecStopAsFlushWorkaroundEnabled;
+    private final boolean mStopCodecInsteadOfFlush;
     private final boolean mResumeInputSurfaceOnStart;
 
     @SuppressWarnings("WeakerAccess") // synthetic accessor
@@ -230,6 +231,11 @@ public class EncoderImpl implements Encoder {
     Future<?> mStopTimeoutFuture = null;
     private MediaCodecCallback mMediaCodecCallback = null;
 
+    /**
+     * Whether the codec was left flushed (or stopped when {@link #mStopCodecInsteadOfFlush} is
+     * {@code true}) after end of stream, deferring {@link #reset()} until source stop or next
+     * start.
+     */
     private boolean mIsFlushedAfterEndOfStream = false;
     private boolean mIsCodecConfigured = false;
     private boolean mSourceStoppedSignalled = false;
@@ -255,8 +261,9 @@ public class EncoderImpl implements Encoder {
         boolean initialized = false;
         boolean isHighSpeedCapture = false;
         EncoderInput encoderInput = null;
+        MediaCodecInfo mediaCodecInfo;
         try {
-            MediaCodecInfo mediaCodecInfo = mMediaCodec.getCodecInfo();
+            mediaCodecInfo = mMediaCodec.getCodecInfo();
             mCodecName = mediaCodecInfo.getName();
             mEncoderExecutor = CameraXExecutors.newSequentialExecutor(executor);
             mMediaFormat = encoderConfig.toMediaFormat();
@@ -338,8 +345,8 @@ public class EncoderImpl implements Encoder {
                 }));
         mReleasedCompleter = Preconditions.checkNotNull(releaseFutureRef.get());
 
-        mCodecStopAsFlushWorkaroundEnabled =
-                shouldEnableCodecStopAsFlushWorkaround(isHighSpeedCapture);
+        mStopCodecInsteadOfFlush =
+                shouldStopCodecInsteadOfFlush(mediaCodecInfo, isHighSpeedCapture);
     }
 
     /**
@@ -424,6 +431,7 @@ public class EncoderImpl implements Encoder {
             switch (mState) {
                 case CONFIGURED:
                     mLastDataStopTimestamp = null;
+                    mSourceStoppedSignalled = false;
 
                     Logger.d(mTag, "Start on " + DebugUtils.readableUs(startTriggerTimeUs));
                     try {
@@ -775,21 +783,14 @@ public class EncoderImpl implements Encoder {
         return mReleasedFuture;
     }
 
-    /**
-     * Sends a hint to the encoder that the source has stopped producing data.
-     *
-     * <p>This will allow the encoder to reset when it is stopped and no more input data is
-     * incoming. This can optimize the time needed to start the next session with
-     * {@link #start()} and can regenerate a {@link Surface} on devices that don't support
-     * persistent input surfaces.
-     */
+    @Override
     public void signalSourceStopped() {
         Logger.d(mTag, "signalSourceStopped");
         mEncoderExecutor.execute(() -> {
             mSourceStoppedSignalled = true;
             if (mIsFlushedAfterEndOfStream) {
-                // stop() should have been called before if workaround is enabled.
-                if (!mCodecStopAsFlushWorkaroundEnabled) {
+                // stop() was already called in stopOrFlushMediaCodec() if enabled.
+                if (!mStopCodecInsteadOfFlush) {
                     Logger.d(mTag, "mMediaCodec.stop()");
                     try {
                         mMediaCodec.stop();
@@ -816,8 +817,8 @@ public class EncoderImpl implements Encoder {
         // mIsFlushedAfterEndOfStream.
         boolean startCodecBeforeRelease = shouldStartCodecBeforeRelease();
         if (mIsFlushedAfterEndOfStream) {
-            // stop() should have been called before if workaround is enabled.
-            if (!mCodecStopAsFlushWorkaroundEnabled) {
+            // stop() was already called in stopOrFlushMediaCodec() if enabled.
+            if (!mStopCodecInsteadOfFlush) {
                 Logger.d(mTag, "mMediaCodec.stop()");
                 try {
                     mMediaCodec.stop();
@@ -858,18 +859,21 @@ public class EncoderImpl implements Encoder {
     /**
      * Returns whether the codec should be started right before it is released.
      *
-     * <p>This is only needed when the codec has a surface input and has been configured but not
-     * started since the last configuration. A codec that was flushed after end of stream has
-     * been started, so it is excluded.
+     * <p>This is only needed for affected codecs (see
+     * {@link VideoEncoderLeaksThreadOnReleaseWithoutStartQuirk}) that have a surface input and
+     * have been configured but not started since the last configuration. A codec that was flushed
+     * after end of stream has been started, so it is excluded.
      */
     @ExecutedBy("mEncoderExecutor")
     private boolean shouldStartCodecBeforeRelease() {
+        VideoEncoderLeaksThreadOnReleaseWithoutStartQuirk quirk =
+                DeviceQuirks.get(VideoEncoderLeaksThreadOnReleaseWithoutStartQuirk.class);
         return mState == CONFIGURED
                 && mIsCodecConfigured
                 && !mIsFlushedAfterEndOfStream
                 && mEncoderInput instanceof SurfaceInput
-                && DeviceQuirks.get(VideoEncoderLeaksThreadOnReleaseWithoutStartQuirk.class)
-                != null;
+                && quirk != null
+                && quirk.isAffectedCodec(mCodecName);
     }
 
     /**
@@ -1238,16 +1242,14 @@ public class EncoderImpl implements Encoder {
         if (mEncoderInput instanceof SurfaceInput && !mSourceStoppedSignalled
                 && !hasStopCodecAfterSurfaceRemovalCrashMediaServerQuirk()
         ) {
-            // For a SurfaceInput, the codec is in control of de-queuing buffers from the
-            // underlying BufferQueue. If we stop the codec, then it will stop de-queuing
-            // buffers and the BufferQueue may run out of input buffers, causing the camera
-            // pipeline to stall. Instead of stopping, we will flush the codec. Since the
-            // codec is operating in asynchronous mode, this will cause the codec to
-            // continue to discard buffers. We should have already received the
-            // end-of-stream signal on an output buffer at this point, so those buffers
-            // are not needed anyway. We will defer resetting the codec until just
-            // before starting the codec again.
-            if (mCodecStopAsFlushWorkaroundEnabled) {
+            // For a SurfaceInput, legacy OMX (ACodec) codecs keep discarding incoming buffers in
+            // async mode after flush(), whereas stopping them could stall the BufferQueue while
+            // the camera is still streaming. On Codec2 (CCodec), however, flush() without start()
+            // pauses input buffer feeding and can stall the BufferQueue if EOS was not submitted,
+            // while stop() disconnects the input surface so it actively discards incoming frames
+            // (b/597974919, b/405846107). In both cases, defer reset() until signalSourceStopped()
+            // or the next start().
+            if (mStopCodecInsteadOfFlush) {
                 Logger.d(mTag, "mMediaCodec.stop()");
                 mMediaCodec.stop();
             } else {
@@ -1442,11 +1444,16 @@ public class EncoderImpl implements Encoder {
         return DeviceQuirks.get(StopCodecAfterSurfaceRemovalCrashMediaServerQuirk.class) != null;
     }
 
-    private boolean shouldEnableCodecStopAsFlushWorkaround(boolean isHighSpeedCapture) {
-        return mIsVideoEncoder
-                && ((isHighSpeedCapture
-                && DeviceQuirks.get(PreviewFreezeAfterHighSpeedRecordingQuirk.class) != null)
-                || DeviceQuirks.get(GLProcessingStuckOnCodecFlushQuirk.class) != null);
+    private boolean shouldStopCodecInsteadOfFlush(@NonNull MediaCodecInfo mediaCodecInfo,
+            boolean isHighSpeedCapture) {
+        if (!mIsVideoEncoder) {
+            return false;
+        }
+        boolean hasHighSpeedQuirk = isHighSpeedCapture
+                && DeviceQuirks.get(PreviewFreezeAfterHighSpeedRecordingQuirk.class) != null;
+        boolean hasGlFlushQuirk =
+                DeviceQuirks.get(GLProcessingStuckOnCodecFlushQuirk.class) != null;
+        return isCodec2(mediaCodecInfo) || hasHighSpeedQuirk || hasGlFlushQuirk;
     }
 
     private long toPresentationTimeUsByCaptureEncodeRatio(long systemTimeUs) {

@@ -1,5 +1,5 @@
 /*
- * Copyright 2024 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,12 +14,13 @@
  * limitations under the License.
  */
 
-package androidx.compose.material3
+package androidx.glance.adaptive.core.templates
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.Dp
+import androidx.annotation.RestrictTo
 
-@Composable
-internal actual fun getWindowContainerHeight(): Dp {
-    implementedInJetBrainsFork()
-}
+/** Prevents implicit access to outer scopes inside [GlanceAdaptiveTemplate] DSL builders. */
+@DslMarker
+@Retention(AnnotationRetention.BINARY)
+@Target(AnnotationTarget.CLASS, AnnotationTarget.TYPE)
+@RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+public annotation class GlanceAdaptiveDsl
