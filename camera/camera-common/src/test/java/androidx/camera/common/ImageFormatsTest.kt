@@ -29,6 +29,7 @@ internal class ImageFormatsTest {
         assertThat(ImageFormats.name(android.graphics.ImageFormat.YUV_420_888))
             .isEqualTo("YUV_420_888")
         assertThat(ImageFormats.name(android.graphics.ImageFormat.RAW10)).isEqualTo("RAW10")
+        assertThat(ImageFormats.name(IMAGE_FORMAT_RAW14)).isEqualTo("RAW14")
         assertThat(ImageFormats.name(android.hardware.HardwareBuffer.BLOB)).isEqualTo("BLOB")
         assertThat(ImageFormats.name(android.graphics.ImageFormat.JPEG_R)).isEqualTo("JPEG_R")
         assertThat(ImageFormats.name(IMAGE_FORMAT_RAW_DEPTH)).isEqualTo("RAW_DEPTH")
@@ -51,6 +52,9 @@ internal class ImageFormatsTest {
         assertThat(ImageFormats.bitsPerPixel(android.graphics.ImageFormat.YUV_420_888))
             .isEqualTo(12)
         assertThat(ImageFormats.bitsPerPixel(android.graphics.ImageFormat.RAW10)).isEqualTo(10)
+        assertThat(ImageFormats.bitsPerPixel(IMAGE_FORMAT_RAW14)).isEqualTo(14)
+        assertThat(ImageFormats.bitsPerPixel(IMAGE_FORMAT_RAW_DEPTH)).isEqualTo(16)
+        assertThat(ImageFormats.bitsPerPixel(IMAGE_FORMAT_RAW_DEPTH10)).isEqualTo(10)
         assertThat(ImageFormats.bitsPerPixel(IMAGE_FORMAT_Y16)).isEqualTo(16)
         assertThat(ImageFormats.bitsPerPixel(android.graphics.ImageFormat.YCBCR_P010)).isEqualTo(24)
         assertThat(ImageFormats.bitsPerPixel(IMAGE_FORMAT_YCBCR_P210)).isEqualTo(32)
@@ -81,6 +85,7 @@ internal class ImageFormatsTest {
     @Test
     fun isRaw_identifiesRawFormats() {
         assertThat(ImageFormats.isRaw(android.graphics.ImageFormat.RAW10)).isTrue()
+        assertThat(ImageFormats.isRaw(IMAGE_FORMAT_RAW14)).isTrue()
         assertThat(ImageFormats.isRaw(android.graphics.ImageFormat.RAW_SENSOR)).isTrue()
         assertThat(ImageFormats.isRaw(IMAGE_FORMAT_RAW_DEPTH10)).isTrue()
         assertThat(ImageFormats.isRaw(IMAGE_FORMAT_RAW_DEPTH)).isTrue()
@@ -107,6 +112,19 @@ internal class ImageFormatsTest {
         assertThat(ImageFormats.bytesPerImage(android.graphics.ImageFormat.RAW10, width, height))
             .isEqualTo(12500L)
 
+        // RAW14 has 14 bpp.
+        // Formula: (100 * 14 * 100) / 8 = 17500
+        assertThat(ImageFormats.bytesPerImage(IMAGE_FORMAT_RAW14, width, height)).isEqualTo(17500L)
+
+        // RAW_DEPTH has 16 bpp.
+        // Formula: (100 * 16 * 100) / 8 = 20000
+        assertThat(ImageFormats.bytesPerImage(IMAGE_FORMAT_RAW_DEPTH, width, height))
+            .isEqualTo(20000L)
+
+        // RAW_DEPTH10 has 10 bpp.
+        // Formula: (100 * 10 * 100) / 8 = 12500
+        assertThat(ImageFormats.bytesPerImage(IMAGE_FORMAT_RAW_DEPTH10, width, height))
+            .isEqualTo(12500L)
         // YCBCR_P010 has 24 bpp.
         // Formula: (100 * 24 * 100) / 8 = 30000
         assertThat(
