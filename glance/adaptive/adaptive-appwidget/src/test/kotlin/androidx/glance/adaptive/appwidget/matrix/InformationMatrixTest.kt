@@ -114,8 +114,8 @@ class InformationMatrixTest {
         assertThat(lockScreen.leadingSize).isEqualTo(40.dp)
         assertThat(lockScreen.headerRowMinHeight).isEqualTo(40.dp)
 
-        // A standard row header with no leading component (e.g. bar-chart-only TrackTemplate on
-        // lock screen) also yields padding against the 56 dp row minHeight.
+        // A row header with no leading component also yields padding against the 56 dp row
+        // minHeight.
         val textOnly =
             resolve(
                 MatrixCardContent(primary = TemplateText("11,056")),
@@ -512,6 +512,31 @@ class InformationMatrixTest {
         assertThat(home.contentDescription).isEqualTo("Call Alex")
         assertThat(locked.contentDescription).isEqualTo("Call")
         assertThat(locked.action).isEqualTo(ACTION)
+    }
+
+    @Test
+    fun card_redactedGridKeepsItsHeroTile() {
+        val grid =
+            IconGrid(
+                listOf(
+                    IconTile(GLYPH, "Call Alex", ACTION, sensitiveReplacement = "Call"),
+                    IconTile(GLYPH, "Run", ACTION),
+                ),
+                columns = 3,
+                rows = 1,
+                heroFirstTile = true,
+            )
+
+        val locked =
+            resolve(
+                    MatrixCardContent(hero = grid),
+                    at(348, 176, AppWidgetSurface.MOBILE_LOCK_SCREEN),
+                )
+                .hero as IconGrid
+
+        assertThat(locked).isNotSameInstanceAs(grid)
+        assertThat(locked.tiles[0].label).isEqualTo("Call")
+        assertThat(locked.heroFirstTile).isTrue()
     }
 
     @Test

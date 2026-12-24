@@ -20,11 +20,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
+import androidx.glance.adaptive.core.templates.AdaptiveText
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
+import androidx.glance.adaptive.core.templates.ProgressRing
 import androidx.glance.adaptive.core.templates.track.TrackTemplate
 import androidx.glance.adaptive.core.templates.track.trackTemplate
 import androidx.glance.adaptive.wear.renderer.WearTemplateRegistry
-import androidx.glance.adaptive.wear.renderer.WearWidgetRenderOutput
+import androidx.glance.adaptive.wear.renderer.WearWidgetRenderResult
 import androidx.glance.adaptive.wear.selection.WearWidgetSurface
 import androidx.glance.wear.WearWidgetDocument
 import androidx.glance.wear.core.ActiveWearWidgetHandle
@@ -50,8 +52,8 @@ class GlanceAdaptiveWearWidgetTest {
     private var renderedSurface: WearWidgetSurface? = null
 
     private fun testTrackTemplate(title: String): TrackTemplate = trackTemplate {
-        leading { progressRing(progress = 0.5f) }
-        primary { text(title) }
+        smallVisual(ProgressRing(progress = 0.5f))
+        primary(AdaptiveText(title))
     }
 
     @Before
@@ -67,7 +69,7 @@ class GlanceAdaptiveWearWidgetTest {
             { template, surface ->
                 renderedTemplate = template
                 renderedSurface = surface
-                WearWidgetRenderOutput {}
+                WearWidgetRenderResult {}
             },
         )
     }

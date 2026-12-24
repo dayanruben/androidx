@@ -22,7 +22,9 @@ import androidx.glance.adaptive.core.renderer.templateRenderer
 import androidx.glance.adaptive.core.selection.ArchetypeSelector
 import androidx.glance.adaptive.core.selection.GlanceSurfaceSize
 import androidx.glance.adaptive.core.selection.SelectedLayoutPlan
+import androidx.glance.adaptive.core.templates.AdaptiveText
 import androidx.glance.adaptive.core.templates.GlanceAdaptiveTemplate
+import androidx.glance.adaptive.core.templates.ProgressRing
 import androidx.glance.adaptive.core.templates.TemplateIcon
 import androidx.glance.adaptive.core.templates.list.listTemplate
 import androidx.glance.adaptive.core.templates.quickactions.quickActionsTemplate
@@ -85,9 +87,9 @@ class WearTemplateRegistryTest {
     @Test
     fun defaultTemplates_includeTrackTemplate() {
         val template = trackTemplate {
-            leading { progressRing(progress = 0.75f) }
-            primary { text("Morning Run") }
-            supporting { text("5.2 km") }
+            smallVisual(ProgressRing(progress = 0.75f))
+            primary(AdaptiveText("Morning Run"))
+            supporting { add(AdaptiveText("5.2 km")) }
         }
         for (targetSurface in WearWidgetSurface.ALL) {
             val output =
@@ -115,7 +117,7 @@ class WearTemplateRegistryTest {
                     template,
                     targetSurface.withDimensions(GlanceSurfaceSize(212, 124)),
                 )
-            assertThat(output).isInstanceOf(WearWidgetRenderOutput::class.java)
+            assertThat(output).isInstanceOf(WearWidgetRenderResult::class.java)
         }
     }
 
@@ -133,7 +135,7 @@ class WearTemplateRegistryTest {
                     template,
                     targetSurface.withDimensions(GlanceSurfaceSize(212, 124)),
                 )
-            assertThat(output).isInstanceOf(WearWidgetRenderOutput::class.java)
+            assertThat(output).isInstanceOf(WearWidgetRenderResult::class.java)
         }
     }
 
@@ -148,7 +150,7 @@ class WearTemplateRegistryTest {
             { template, placedSurface ->
                 observedTemplate = template
                 observedSurface = placedSurface
-                WearWidgetRenderOutput(content = expectedContent)
+                WearWidgetRenderResult(content = expectedContent)
             },
         )
 
@@ -200,14 +202,14 @@ class WearTemplateRegistryTest {
             DummyTemplate::class.java,
             { _, _ ->
                 firstCalls++
-                WearWidgetRenderOutput {}
+                WearWidgetRenderResult {}
             },
         )
         WearTemplateRegistry.registerDefault(
             DummyTemplate::class.java,
             { _, _ ->
                 secondCalls++
-                WearWidgetRenderOutput {}
+                WearWidgetRenderResult {}
             },
         )
 
@@ -235,11 +237,11 @@ class WearTemplateRegistryTest {
 
         WearTemplateRegistry.registerDefault(
             DummyTemplate::class.java,
-            { _, _ -> WearWidgetRenderOutput(content = defaultContent) },
+            { _, _ -> WearWidgetRenderResult(content = defaultContent) },
         )
         WearTemplateRegistry.registerDefault(
             DummyTemplate::class.java,
-            { _, _ -> WearWidgetRenderOutput(content = smallContent) },
+            { _, _ -> WearWidgetRenderResult(content = smallContent) },
             surface = WearWidgetSurface.SMALL,
         )
 
@@ -266,16 +268,16 @@ class WearTemplateRegistryTest {
 
         WearTemplateRegistry.registerDefault(
             DummyTemplate::class.java,
-            { _, _ -> WearWidgetRenderOutput(content = defaultContent) },
+            { _, _ -> WearWidgetRenderResult(content = defaultContent) },
         )
         WearTemplateRegistry.registerDefault(
             OtherTemplate::class.java,
-            { _, _ -> WearWidgetRenderOutput(content = otherContent) },
+            { _, _ -> WearWidgetRenderResult(content = otherContent) },
         )
         WearTemplateRegistry.register(
             widgetName = "custom_widget",
             templateClass = DummyTemplate::class.java,
-            renderer = { _, _ -> WearWidgetRenderOutput(content = overrideContent) },
+            renderer = { _, _ -> WearWidgetRenderResult(content = overrideContent) },
             surface = WearWidgetSurface.LARGE,
         )
 
