@@ -1853,6 +1853,35 @@ class BackupRestoreControllerImplTest {
         assertEquals(BackupErrorCode.GMSCORE_OUTDATED_OR_MISSING, e.errorCode)
     }
 
+    @Test
+    fun performRestoreThrowsWhenGooglePlayServicesIsTooOldOnApi36ViaSdkFull() {
+        for ((index, sdkFull) in listOf("36.1", "  36.1 ", "37.0").withIndex()) {
+            val controller = controllerOnApi(36)
+            var serviceRestores = 0
+            onServiceRestore = { serviceRestores++ }
+            device.onShell(gmsAnswers(gmsVersionCode = 263238038, sdkFull = sdkFull))
+            val archive = tempFolder.newFile("backup_cloud_encrypted_sdkfull_$index.zip").toPath()
+            val before = device.commands.size
+
+            val e =
+                assertFailsWith<BackupRestoreException> {
+                    runBlocking { controller.performRestore(archive) }
+                }
+
+            val iterCommands = device.commands.drop(before)
+            assertEquals(BackupErrorCode.GMSCORE_OUTDATED_OR_MISSING, e.errorCode, "sdk='$sdkFull'")
+            assertEquals(0, serviceRestores, "sdk_full='$sdkFull'")
+            assertEquals(
+                listOf(
+                    "getprop ro.build.version.sdk_full",
+                    "pm list packages --show-versioncode com.google.android.gms",
+                ),
+                iterCommands,
+                "sdk_full='$sdkFull'",
+            )
+        }
+    }
+
     /** Android 15 (API level 35) restores without probing the minor SDK or Play services. */
     @Test
     fun performRestoreDoesNotCheckTheGooglePlayServicesVersionOnApi35() = runBlocking {
@@ -1864,6 +1893,7 @@ class BackupRestoreControllerImplTest {
 
         assertSame(controller, controller.performRestore(archive))
         assertEquals(1, serviceRestores)
+        assertTrue(device.commands.none { it == "getprop ro.build.version.sdk_full" })
         assertTrue(device.commands.none { it == "getprop ro.build.version.sdk_minor" })
         assertTrue(device.commands.none { it.startsWith("pm list packages") }, "${device.commands}")
     }
@@ -1910,6 +1940,91 @@ class BackupRestoreControllerImplTest {
         assertTrue(
             device.commands.contains("pm list packages --show-versioncode com.google.android.gms")
         )
+    }
+
+    /** Valid `sdk_full` below 36.1 takes precedence over `sdk_minor` without checking it. */
+    @Test
+    fun performRestoreDoesNotCheckGmsOnApi36WhenSdkFullIsBelow36Point1() = runBlocking {
+        val cases = listOf("36.0" to "", "36.0" to "1", "36" to "")
+        for ((index, case) in cases.withIndex()) {
+            val (sdkFull, sdkMinor) = case
+            val controller = controllerOnApi(36)
+            var serviceRestores = 0
+            onServiceRestore = { serviceRestores++ }
+            device.onShell(
+                gmsAnswers(gmsVersionCode = 263238038, sdkMinor = sdkMinor, sdkFull = sdkFull)
+            )
+            val archive =
+                tempFolder.newFile("backup_cloud_encrypted_sdkfull_low_$index.zip").toPath()
+            val before = device.commands.size
+
+            assertSame(controller, controller.performRestore(archive))
+            val iterCommands = device.commands.drop(before)
+            assertEquals(1, serviceRestores, "sdk_full='$sdkFull' sdk_minor='$sdkMinor'")
+            assertTrue(
+                iterCommands.contains("getprop ro.build.version.sdk_full"),
+                "sdk_full='$sdkFull': $iterCommands",
+            )
+            assertTrue(
+                iterCommands.none { it == "getprop ro.build.version.sdk_minor" },
+                "sdk_full='$sdkFull': $iterCommands",
+            )
+            assertTrue(
+                iterCommands.none { it.startsWith("pm list packages") },
+                "sdk_full='$sdkFull': $iterCommands",
+            )
+        }
+    }
+
+    @Test
+    fun performRestoreGoesAheadOnApi36WhenSdkFullIs36Point1AndGmsIsRecentEnough() = runBlocking {
+        val controller = controllerOnApi(36)
+        var serviceRestores = 0
+        onServiceRestore = { serviceRestores++ }
+        device.onShell(gmsAnswers(gmsVersionCode = 263330038, sdkFull = "36.1"))
+        val archive = tempFolder.newFile("backup_cloud_encrypted_device.zip").toPath()
+
+        assertSame(controller, controller.performRestore(archive))
+        assertEquals(1, serviceRestores)
+        assertTrue(device.commands.contains("getprop ro.build.version.sdk_full"))
+        assertTrue(device.commands.none { it == "getprop ro.build.version.sdk_minor" })
+        assertTrue(
+            device.commands.contains("pm list packages --show-versioncode com.google.android.gms")
+        )
+    }
+
+    @Test
+    fun performRestoreFallsBackToSdkMinorWhenSdkFullIsMalformed() = runBlocking {
+        val malformedValues = listOf("36.1.0", "abc", "36.abc", "36.", ".1", "36.-1")
+        for ((index, sdkFull) in malformedValues.withIndex()) {
+            val controller = controllerOnApi(36)
+            device.onShell(
+                gmsAnswers(gmsVersionCode = 263238038, sdkMinor = "1", sdkFull = sdkFull)
+            )
+            val archive =
+                tempFolder.newFile("backup_cloud_encrypted_sdkfull_bad_$index.zip").toPath()
+            val before = device.commands.size
+
+            val e = assertFailsWith<BackupRestoreException> { controller.performRestore(archive) }
+            val iterCommands = device.commands.drop(before)
+            assertEquals(BackupErrorCode.GMSCORE_OUTDATED_OR_MISSING, e.errorCode, "sdk='$sdkFull'")
+            assertTrue(
+                iterCommands.contains("getprop ro.build.version.sdk_minor"),
+                "sdk_full='$sdkFull': $iterCommands",
+            )
+        }
+        val controller = controllerOnApi(36)
+        var serviceRestores = 0
+        onServiceRestore = { serviceRestores++ }
+        device.onShell(gmsAnswers(gmsVersionCode = 263238038, sdkMinor = "0", sdkFull = "36.1.0"))
+        val archive = tempFolder.newFile("backup_cloud_encrypted_sdkfull_bad_zero.zip").toPath()
+        val before = device.commands.size
+
+        assertSame(controller, controller.performRestore(archive))
+        val iterCommands = device.commands.drop(before)
+        assertEquals(1, serviceRestores)
+        assertTrue(iterCommands.contains("getprop ro.build.version.sdk_minor"), "$iterCommands")
+        assertTrue(iterCommands.none { it.startsWith("pm list packages") }, "$iterCommands")
     }
 
     @Test
@@ -2004,6 +2119,10 @@ class BackupRestoreControllerImplTest {
             ),
             device.commands.takeLast(2),
         )
+        assertEquals(
+            1,
+            device.commands.count { it == "settings delete secure backup_testing_flows_type" },
+        )
     }
 
     @Test
@@ -2045,6 +2164,257 @@ class BackupRestoreControllerImplTest {
             "settings put secure backup_testing_flows_type 1",
             device.commands.last(),
         )
+        assertEquals(
+            1,
+            device.commands.count { it == "settings put secure backup_testing_flows_type 1" },
+        )
+    }
+
+    @Test
+    fun performBackupAndRestoreRestoreTestingFlowsTypeOnSuccess() = runBlocking {
+        stubTestingFlowsType("null")
+        val archive = controller.performBackup(CLOUD, outputDir())
+        assertTrue(archive.toFile().isFile)
+        assertEquals(
+            1,
+            device.commands.count { it == "settings delete secure backup_testing_flows_type" },
+        )
+
+        stubTestingFlowsType("2")
+        assertSame(controller, controller.performRestore(archive))
+        assertEquals(
+            1,
+            device.commands.count { it == "settings put secure backup_testing_flows_type 2" },
+        )
+    }
+
+    @Test
+    fun performBackupRestoresTestingFlowsTypeOnWithoutAppData() = runBlocking {
+        backupServiceResult = BackupResult.WithoutAppData
+        stubTestingFlowsType("null")
+        assertFailsWith<IOException> { controller.performBackup(CLOUD, outputDir()) }
+        assertEquals(
+            1,
+            device.commands.count { it == "settings delete secure backup_testing_flows_type" },
+        )
+
+        onServiceBackup = { path -> writeServiceArchive(path, authBackup = byteArrayOf(1, 2, 3)) }
+        stubTestingFlowsType("2")
+        val archive = controller.performBackup(BackupTransportMode.DEVICE_TO_DEVICE, outputDir())
+        assertTrue(archive.toFile().isFile)
+        assertEquals(
+            1,
+            device.commands.count { it == "settings put secure backup_testing_flows_type 2" },
+        )
+    }
+
+    @Test
+    fun performBackupRestoresTestingFlowsTypeOnServiceError() = runBlocking {
+        backupServiceResult =
+            BackupResult.Error(
+                ErrorCode.UNEXPECTED_ERROR,
+                BackupException(ErrorCode.UNEXPECTED_ERROR, "service failed"),
+            )
+        stubTestingFlowsType("1")
+
+        val e =
+            assertFailsWith<BackupRestoreException> { controller.performBackup(CLOUD, outputDir()) }
+        assertEquals("service failed", e.message)
+        assertEquals(
+            1,
+            device.commands.count { it == "settings put secure backup_testing_flows_type 1" },
+        )
+    }
+
+    @Test
+    fun performBackupRestoresTestingFlowsTypeOnUnexpectedException() = runBlocking {
+        onServiceBackup = { throw IllegalStateException("service crashed") }
+        stubTestingFlowsType("1")
+
+        val e =
+            assertFailsWith<IllegalStateException> { controller.performBackup(CLOUD, outputDir()) }
+        assertEquals("service crashed", e.message)
+        assertEquals(
+            1,
+            device.commands.count { it == "settings put secure backup_testing_flows_type 1" },
+        )
+    }
+
+    @Test
+    fun performBackupSkipsRestoringTestingFlowsTypeWhenReadFails() = runBlocking {
+        device.onShell {
+            if (it == "settings get secure backup_testing_flows_type") {
+                shellOutput(stderr = "read failed", exitCode = 1)
+            } else {
+                null
+            }
+        }
+
+        assertTrue(controller.performBackup(CLOUD, outputDir()).toFile().isFile)
+        assertTrue(
+            device.commands.none {
+                it.startsWith("settings delete ") || it.startsWith("settings put ")
+            },
+            "${device.commands}",
+        )
+    }
+
+    @Test
+    fun performBackupRestoresTestingFlowsTypeOnceAfterPermissionDenialRetry() = runBlocking {
+        var attempts = 0
+        val denial =
+            BackupException(
+                ErrorCode.READ_CONTENT_FAILED,
+                "SecurityException: Permission Denial: opening provider GmsFileProvider",
+            )
+        val retryingService =
+            object : BackupService by mock(BackupService::class.java) {
+                override suspend fun backup(
+                    serialNumber: String,
+                    applicationId: String,
+                    type: BackupType,
+                    backupFile: Path,
+                    listener: BackupProgressListener?,
+                ): BackupResult =
+                    if (++attempts == 1) {
+                        BackupResult.Error(ErrorCode.READ_CONTENT_FAILED, denial)
+                    } else {
+                        backupFile.toFile().writeText("archive")
+                        BackupResult.Success
+                    }
+            }
+        stubTestingFlowsType("3")
+
+        controllerWith(service = retryingService).performBackup(CLOUD, outputDir())
+        assertEquals(2, attempts)
+        assertEquals(
+            1,
+            device.commands.count { it == "settings get secure backup_testing_flows_type" },
+        )
+        assertEquals(
+            1,
+            device.commands.count { it == "settings put secure backup_testing_flows_type 3" },
+        )
+    }
+
+    @Test
+    fun performBackupDoesNotMaskSuccessWhenRestoringTestingFlowsTypeFails() = runTest {
+        val timedController = controllerWith(cleanupTimeout = 50.milliseconds)
+        val cases =
+            listOf(
+                Triple(
+                    {
+                        stubTestingFlowsType("1") { shellOutput(stderr = "denied\n", exitCode = 1) }
+                    },
+                    BackupDeviceShell::class.java,
+                    "exit code 1",
+                ),
+                Triple(
+                    { stubTestingFlowsType("1") { throw IOException("adb disconnected") } },
+                    BackupDeviceShell::class.java,
+                    "adb disconnected",
+                ),
+                Triple(
+                    {
+                        stubTestingFlowsType("1")
+                        device.hangOn { it == "settings put secure backup_testing_flows_type 1" }
+                    },
+                    BackupRestoreControllerImpl::class.java,
+                    "50ms",
+                ),
+            )
+        for ((arrange, loggerClass, expectedFragment) in cases) {
+            device.hangOn { false }
+            arrange()
+            val warnings =
+                logsOf(Level.WARNING, loggerClass) {
+                    assertTrue(timedController.performBackup(CLOUD, outputDir()).toFile().isFile)
+                }
+            assertTrue(
+                warnings.any { "backup_testing_flows_type" in it && expectedFragment in it },
+                "$warnings",
+            )
+        }
+    }
+
+    @Test
+    fun performBackupDoesNotMaskErrorOrThrowWhenRestoringTestingFlowsTypeFails() = runTest {
+        backupServiceResult =
+            BackupResult.Error(
+                ErrorCode.UNEXPECTED_ERROR,
+                BackupException(ErrorCode.UNEXPECTED_ERROR, "primary error"),
+            )
+        stubTestingFlowsType("1")
+        device.hangOn { it == "settings put secure backup_testing_flows_type 1" }
+        val timeoutWarnings =
+            logsOf(Level.WARNING) {
+                val e =
+                    assertFailsWith<BackupRestoreException> {
+                        controllerWith(cleanupTimeout = 50.milliseconds)
+                            .performBackup(CLOUD, outputDir())
+                    }
+                assertEquals("primary error", e.message)
+            }
+        assertTrue(
+            timeoutWarnings.any { "backup_testing_flows_type" in it && "50ms" in it },
+            "$timeoutWarnings",
+        )
+
+        device.hangOn { false }
+        backupServiceResult = BackupResult.Success
+        onServiceBackup = { throw IllegalStateException("primary crash") }
+        stubTestingFlowsType("1") { throw IOException("cleanup failed") }
+        val ioWarnings =
+            logsOf(Level.WARNING, BackupDeviceShell::class.java) {
+                val e =
+                    assertFailsWith<IllegalStateException> {
+                        controller.performBackup(CLOUD, outputDir())
+                    }
+                assertEquals("primary crash", e.message)
+            }
+        assertTrue(
+            ioWarnings.any { "backup_testing_flows_type" in it && "cleanup failed" in it },
+            "$ioWarnings",
+        )
+    }
+
+    @Test
+    fun performRestoreDoesNotMaskCancellationWhenRestoringTestingFlowsTypeTimesOut() = runTest {
+        stubTestingFlowsType("1")
+        device.hangOn { it == "settings put secure backup_testing_flows_type 1" }
+        var restoreStarted = false
+        val hangingRestoreService =
+            object : BackupService by mock(BackupService::class.java) {
+                override suspend fun restore(
+                    serialNumber: String,
+                    backupFile: Path,
+                    listener: BackupProgressListener?,
+                ): BackupResult {
+                    restoreStarted = true
+                    awaitCancellation()
+                }
+            }
+        val timedController =
+            controllerWith(cleanupTimeout = 50.milliseconds, service = hangingRestoreService)
+        val archive = tempFolder.newFile("backup_cloud_encrypted_device.zip").toPath()
+        var caught: Throwable? = null
+        val warnings =
+            logsOf(Level.WARNING) {
+                val job = launch {
+                    try {
+                        timedController.performRestore(archive)
+                    } catch (e: Throwable) {
+                        caught = e
+                        throw e
+                    }
+                }
+                runCurrent()
+                assertTrue(restoreStarted)
+                job.cancelAndJoin()
+            }
+
+        assertIs<CancellationException>(caught)
+        assertTrue(warnings.any { "backup_testing_flows_type" in it && "50ms" in it }, "$warnings")
     }
 
     @Test
@@ -2487,6 +2857,66 @@ class BackupRestoreControllerImplTest {
         assertEquals(BackupErrorCode.RESTORE_POLL_TIMEOUT, e.errorCode)
         assertEquals("am force-stop $PACKAGE", device.commands.last())
         assertEquals(emptyList(), device.runningCommands)
+    }
+
+    @Test
+    fun performBackupLocalWithTimeoutLongerThanDefaultShellTimeoutIsNotCutShort() = runTest {
+        onHealthyDevice()
+        device.hangOn { it == "bmgr backupnow @pm@ $PACKAGE" }
+
+        val e = assertFailsWith<IOException> { controller.performBackup(LOCAL, outputDir()) }
+
+        assertEquals("Backup (LOCAL) timed out after 5m", e.message)
+        assertEquals(Duration.ofMinutes(5).toMillis(), currentTime)
+        assertEquals("am force-stop $PACKAGE", device.commands.last())
+        assertEquals(emptyList(), device.runningCommands)
+    }
+
+    @Test
+    fun performRestoreLocalWithTimeoutLongerThanDefaultShellTimeoutIsNotCutShort() = runTest {
+        onHealthyDevice()
+        device.hangOn { it == "bmgr restore 1 $PACKAGE" }
+        val archive = localArchive()
+
+        val e = assertFailsWith<BackupRestoreException> { controller.performRestore(archive) }
+
+        assertEquals("Restore timed out after 5m", e.message)
+        assertEquals(BackupErrorCode.RESTORE_POLL_TIMEOUT, e.errorCode)
+        assertEquals(Duration.ofMinutes(5).toMillis(), currentTime)
+        assertEquals("am force-stop $PACKAGE", device.commands.last())
+        assertEquals(emptyList(), device.runningCommands)
+    }
+
+    @Test
+    fun performBackupAndRestoreLocalAtDefaultShellTimeoutStopApp() = runTest {
+        onHealthyDevice()
+        device.hangOn { it == "bmgr backupnow @pm@ $PACKAGE" || it == "bmgr restore 1 $PACKAGE" }
+        val boundary = Duration.ofMinutes(2)
+
+        val backupError =
+            assertFailsWith<IOException> { controller.performBackup(LOCAL, outputDir(), boundary) }
+        assertEquals("Backup (LOCAL) timed out after 2m", backupError.message)
+        assertEquals(boundary.toMillis(), currentTime)
+        assertEquals("am force-stop $PACKAGE", device.commands.last())
+
+        val restoreError =
+            assertFailsWith<BackupRestoreException> {
+                controller.performRestore(localArchive(), boundary)
+            }
+        assertEquals("Restore timed out after 2m", restoreError.message)
+        assertEquals(BackupErrorCode.RESTORE_POLL_TIMEOUT, restoreError.errorCode)
+        assertEquals(boundary.toMillis() * 2, currentTime)
+        assertEquals("am force-stop $PACKAGE", device.commands.last())
+        assertEquals(emptyList(), device.runningCommands)
+    }
+
+    @Test
+    fun performBackupAndRestoreLocalHandleMaxDurationWithoutOverflow() = runTest {
+        onHealthyDevice()
+        val maxDuration = Duration.ofSeconds(Long.MAX_VALUE, 999_999_999)
+
+        val archive = controller.performBackup(LOCAL, outputDir(), maxDuration)
+        controller.performRestore(archive, maxDuration)
     }
 
     @Test
@@ -4268,13 +4698,20 @@ class BackupRestoreControllerImplTest {
         )
 
     /** Returns the messages that the controllers logged at INFO while [block] ran. */
-    private fun infoLogsOf(block: () -> Unit): List<String> {
-        val logger = Logger.getLogger(BackupRestoreControllerImpl::class.java.name)
+    private fun infoLogsOf(block: () -> Unit): List<String> = logsOf(Level.INFO, block = block)
+
+    /** Returns the messages logged by [loggerClass] at [level] while [block] ran. */
+    private inline fun logsOf(
+        level: Level,
+        loggerClass: Class<*> = BackupRestoreControllerImpl::class.java,
+        block: () -> Unit,
+    ): List<String> {
+        val logger = Logger.getLogger(loggerClass.name)
         val messages = Collections.synchronizedList(mutableListOf<String>())
         val handler =
             object : Handler() {
                 override fun publish(record: LogRecord) {
-                    if (record.level == Level.INFO) messages += record.message.orEmpty()
+                    if (record.level == level) messages += record.message.orEmpty()
                 }
 
                 override fun flush() {}
@@ -4290,6 +4727,37 @@ class BackupRestoreControllerImplTest {
         return messages.toList()
     }
 
+    /** Stubs reading `backup_testing_flows_type` as [value] and optional restore responses. */
+    private fun stubTestingFlowsType(
+        value: String,
+        onRestore: () -> ShellCommandOutput? = { null },
+    ) {
+        device.onShell { command ->
+            when {
+                command == "settings get secure backup_testing_flows_type" ->
+                    shellOutput("$value\n")
+                command == "settings delete secure backup_testing_flows_type" ||
+                    command.startsWith("settings put secure backup_testing_flows_type ") ->
+                    onRestore()
+                else -> null
+            }
+        }
+    }
+
+    /** Returns a controller on API 34 with custom [cleanupTimeout] and [service]. */
+    private fun controllerWith(
+        cleanupTimeout: kotlin.time.Duration = DEFAULT_CLEANUP_TIMEOUT,
+        service: BackupService = fakeBackupService(),
+    ) =
+        BackupRestoreControllerImpl(
+            device.session,
+            FAKE_SERIAL,
+            34,
+            PACKAGE,
+            cleanupTimeout = cleanupTimeout,
+            backupServiceProvider = { service },
+        )
+
     /** Returns a controller of the app on the fake device, taken to run API level [apiLevel]. */
     private fun controllerOnApi(apiLevel: Int, testedApks: List<Path> = emptyList()) =
         BackupRestoreControllerImpl(
@@ -4303,15 +4771,17 @@ class BackupRestoreControllerImplTest {
         )
 
     /**
-     * Returns a shell handler that reports the minor API level as [sdkMinor] and Google Play
-     * services as installed with [gmsVersionCode], or as not installed when it is null, and leaves
-     * other commands to the default output.
+     * Returns a shell handler that reports the full and minor API levels as [sdkFull] and
+     * [sdkMinor] and Google Play services as installed with [gmsVersionCode], or as not installed
+     * when it is null, and leaves other commands to the default output.
      */
     private fun gmsAnswers(
         gmsVersionCode: Long?,
         sdkMinor: String = "",
+        sdkFull: String = "",
     ): (String) -> ShellCommandOutput? = { command ->
         when (command) {
+            "getprop ro.build.version.sdk_full" -> shellOutput("$sdkFull\n")
             "getprop ro.build.version.sdk_minor" -> shellOutput("$sdkMinor\n")
             "pm list packages --show-versioncode com.google.android.gms" ->
                 shellOutput(

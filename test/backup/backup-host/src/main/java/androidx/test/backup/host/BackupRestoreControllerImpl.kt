@@ -750,14 +750,21 @@ internal class BackupRestoreControllerImpl(
             beforeRun = { it.markBackupStarted(serialNumber, mode) },
             afterStepRecorded = { cap, path -> recordBackupArchive(cap, mode, path) },
         ) {
-            withinTimeout(timeout) { backup(mode, outputDir) }
-                ?: throw IOException("Backup ($mode) timed out after ${timeout.toKotlinDuration()}")
+            withinTimeout(timeout) {
+                // Give `bmgr backupnow` headroom so withinTimeout enforces the deadline and stops
+                // the app without racing the inner shell timeout.
+                backup(mode, outputDir, timeout.toKotlinDuration() + INSTRUMENT_TIMEOUT_HEADROOM)
+            } ?: throw IOException("Backup ($mode) timed out after ${timeout.toKotlinDuration()}")
         }
 
-    private suspend fun backup(mode: BackupTransportMode, outputDir: Path): Path {
+    private suspend fun backup(
+        mode: BackupTransportMode,
+        outputDir: Path,
+        commandTimeout: KotlinDuration,
+    ): Path {
         if (mode == BackupTransportMode.LOCAL) {
             val archive = prepareBackupFile(outputDir, mode)
-            localTransport.backup(archive)
+            localTransport.backup(archive, commandTimeout)
             return archive.toPath()
         }
         val serviceType =
@@ -901,7 +908,11 @@ internal class BackupRestoreControllerImpl(
             stepNameProvider = { "Restore" },
             callLabel = "performRestore(backupFile)",
         ) {
-            withinTimeout(timeout) { restore(backupFile) }
+            withinTimeout(timeout) {
+                // Give `bmgr restore` headroom so withinTimeout enforces the deadline and stops the
+                // app without racing the inner shell timeout.
+                restore(backupFile, timeout.toKotlinDuration() + INSTRUMENT_TIMEOUT_HEADROOM)
+            }
                 ?: throw BackupRestoreException(
                     BackupErrorCode.RESTORE_POLL_TIMEOUT,
                     "Restore timed out after ${timeout.toKotlinDuration()}",
@@ -909,7 +920,7 @@ internal class BackupRestoreControllerImpl(
             this
         }
 
-    private suspend fun restore(backupFile: Path) {
+    private suspend fun restore(backupFile: Path, commandTimeout: KotlinDuration) {
         lastRestoreCredentialLogLines = emptyList()
         lastRestoreHadArchiveCredential = false
         val localBackup = BackupLocalTransport.localBackupOf(backupFile)
@@ -919,7 +930,7 @@ internal class BackupRestoreControllerImpl(
             activeCapture?.markRestoreStarted(serialNumber, BackupTransportMode.LOCAL)
             val restoreStart = deviceTimeOrNull()
             try {
-                localTransport.restore(backupFile, localBackup)
+                localTransport.restore(backupFile, localBackup, commandTimeout)
             } catch (e: BackupRestoreException) {
                 if (e.errorCode == BackupErrorCode.RESTORE_FAILED) {
                     val skipReason =
@@ -1020,9 +1031,9 @@ internal class BackupRestoreControllerImpl(
 
     /**
      * Snapshots `backup_testing_flows_type`, runs [call] (retrying once on a testing-flow
-     * `Permission Denial`), and restores `backup_testing_flows_type` in [NonCancellable] if the
-     * call times out or is cancelled. `backup-restore` restores `bmgr`, transport, and
-     * `backup_enable_testing_flows` itself.
+     * `Permission Denial`), and restores `backup_testing_flows_type` in [NonCancellable] when
+     * [call] returns, fails, times out, or is cancelled. `backup-restore` restores `bmgr`,
+     * transport, and `backup_enable_testing_flows` itself.
      */
     private suspend fun runBackupServiceWithRecovery(
         operation: String,
@@ -1049,24 +1060,25 @@ internal class BackupRestoreControllerImpl(
             } else {
                 first
             }
-        } catch (e: CancellationException) {
-            withContext(NonCancellable) {
-                try {
-                    withTimeoutOrNull(cleanupTimeout) {
-                        shell.restoreTestingFlowsType(testingFlowsType)
-                    }
-                        ?: logger.warning(
-                            "Restoring backup_testing_flows_type on $serialNumber did not " +
-                                "complete within $cleanupTimeout."
+        } finally {
+            if (testingFlowsType != null) {
+                withContext(NonCancellable) {
+                    try {
+                        withTimeoutOrNull(cleanupTimeout) {
+                            shell.restoreTestingFlowsType(testingFlowsType)
+                        }
+                            ?: logger.warning(
+                                "Restoring backup_testing_flows_type on $serialNumber did not " +
+                                    "complete within $cleanupTimeout."
+                            )
+                    } catch (restoreError: Exception) {
+                        logger.warning(
+                            "Failed to restore backup_testing_flows_type on $serialNumber: " +
+                                "${restoreError.message}"
                         )
-                } catch (restoreError: Exception) {
-                    logger.warning(
-                        "Failed to restore backup_testing_flows_type on $serialNumber: " +
-                            "${restoreError.message}"
-                    )
+                    }
                 }
             }
-            throw e
         }
     }
 
@@ -1098,11 +1110,34 @@ internal class BackupRestoreControllerImpl(
      * is left to the backup service, which reports it.
      */
     private suspend fun requireGmsRestoreSupport() {
-        // Reads the minor API level as Build.VERSION.SDK_INT_FULL does.
+        // Android 16 QPR2 (API 36.1) devices report `sdk_full` without `sdk_minor`; fall back to
+        // `sdk_minor` only when `sdk_full` is absent or not `<major>` / `<major>.<minor>`.
         val isApi36Point1OrHigher =
-            apiLevel > 36 ||
-                (apiLevel == 36 &&
-                    (shell.getProperty("ro.build.version.sdk_minor")?.toIntOrNull() ?: 0) > 0)
+            when {
+                apiLevel > 36 -> true
+                apiLevel < 36 -> false
+                else -> {
+                    val fromSdkFull =
+                        shell
+                            .getProperty("ro.build.version.sdk_full")
+                            ?.split('.')
+                            ?.takeIf { it.size <= 2 }
+                            ?.let { parts ->
+                                val major = parts[0].toIntOrNull() ?: return@let null
+                                val minor =
+                                    if (parts.size == 2) {
+                                        parts[1].toIntOrNull() ?: return@let null
+                                    } else {
+                                        0
+                                    }
+                                if (major < 0 || minor < 0) null
+                                else major > 36 || (major == 36 && minor > 0)
+                            }
+                    fromSdkFull
+                        ?: ((shell.getProperty("ro.build.version.sdk_minor")?.toIntOrNull() ?: 0) >
+                            0)
+                }
+            }
         if (!isApi36Point1OrHigher) return
         val versionCode = shell.packageVersionCode("com.google.android.gms") ?: return
         if (versionCode >= MIN_GMS_VERSION_CODE_API_36_1) return
